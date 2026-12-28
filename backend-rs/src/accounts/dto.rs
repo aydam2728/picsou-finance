@@ -62,6 +62,10 @@ pub struct AccountResponse {
     pub card_nature: Option<CardNature>,
     pub contract: Option<AccountContractResponse>,
     pub institution: Option<InstitutionResponse>,
+    /// The icon of the provider's site can stand for this account, behind the same opt-in and
+    /// address as the logo of a bank behind a bridge; omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_provider_icon: bool,
     pub tracked_isin: Option<String>,
     /// The ticker the tracked ISIN resolves to; filled in by the response builder when known.
     pub tracked_ticker: Option<String>,
@@ -117,12 +121,25 @@ impl AccountResponse {
             card_nature: a.card_nature,
             contract: AccountContractResponse::from_account(a),
             institution: InstitutionResponse::from_account(a),
+            has_provider_icon: a
+                .provider
+                .as_deref()
+                .and_then(crate::ledger::providers::icon_site)
+                .is_some(),
             tracked_isin: a.tracked_isin.clone(),
             tracked_ticker: None,
             is_insurer_contract: crate::ledger::providers::is_insurer_contract(a),
             can_take_over: a.can_be_taken_over(),
             provider_locked: super::connection::provider_names_the_bank(a),
             dashboard_pinned: false,
+        }
+    }
+
+    /// The logo route answers the account's owner only: another viewer has none to ask for.
+    fn drop_fetched_logo(&mut self) {
+        self.has_provider_icon = false;
+        if let Some(institution) = self.institution.as_mut() {
+            institution.has_logo = false;
         }
     }
 
@@ -718,10 +735,8 @@ pub async fn to_response(
     let mut response = AccountResponse::from_account(account, balance_eur);
     response.share_percent = share_percent.filter(|s| *s != FULL_SHARE);
     response.is_owner = viewer_id.map(|viewer| viewer == account.member_id);
-    if response.is_owner == Some(false)
-        && let Some(institution) = response.institution.as_mut()
-    {
-        institution.has_logo = false;
+    if response.is_owner == Some(false) {
+        response.drop_fetched_logo();
     }
     match account.account_type {
         AccountType::RealEstate => {
@@ -872,10 +887,8 @@ pub async fn responses_for_viewer(
             .copied()
             .filter(|s| *s != FULL_SHARE);
         response.is_owner = Some(viewer_id == account.member_id);
-        if response.is_owner == Some(false)
-            && let Some(institution) = response.institution.as_mut()
-        {
-            institution.has_logo = false;
+        if response.is_owner == Some(false) {
+            response.drop_fetched_logo();
         }
         out.push(response.with_display_prefs(prefs.get(&account.id)));
     }

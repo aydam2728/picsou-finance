@@ -38,7 +38,7 @@ column, it left the second one empty.
 
 | Part | Bank / broker / crypto account | Property (`REAL_ESTATE`) |
 |---|---|---|
-| Mark | wallet logo key, connector logo, bundled brand asset, then the bank behind a bridge — see [bank-logos.md](./bank-logos.md); else a neutral disc with the group's glyph | the property-kind glyph on the same neutral disc |
+| Mark | wallet logo key, connector logo, bundled brand asset, then the icon of the bank behind a bridge or of the provider's site — see [bank-logos.md](./bank-logos.md); else a neutral disc with the group's glyph | the property-kind glyph on the same neutral disc |
 | Name | `name`, wrapping instead of being cut, then a "Your share: 50 %" badge below 100 % and a "Closed" badge for a settled peer loan | same |
 | Subtitle | type (only in a group that mixes several), bank (left out when the name already contains it): two words at most, so the bridge behind a bank is left to the account's page | property kind and city, joined by ` · ` |
 | Amount | `listedAmount`: the member's share, a debt read positive under "Debts" | same |

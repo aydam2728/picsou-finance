@@ -1,5 +1,6 @@
 //! InstitutionLogoController and InstitutionLogoService: the opt-in logo of the bank behind an
-//! aggregator account, fetched by domain from the icon service and cached in memory.
+//! aggregator account, or of a provider nothing else has a logo for, fetched by domain from the
+//! icon service and cached in memory.
 //!
 //! Neither the domain nor the bytes are trusted: the domain only ever travels as a path segment
 //! to the fixed icon host, and the bytes are served only when they are a small raster image,
@@ -26,6 +27,7 @@ use crate::http::client_ip::ClientIp;
 use crate::http::json::Path;
 use crate::http::rate_limit::policies;
 use crate::ledger::accounts;
+use crate::ledger::providers;
 use crate::ledger::sync_values::java_is_blank;
 use crate::routes::Routes;
 
@@ -242,7 +244,13 @@ async fn institution_logo(
     else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    let Some(domain) = account.institution_domain.filter(|d| !java_is_blank(d)) else {
+    // The bank behind a bridge first: its own site says more than its provider's.
+    let site = account.provider.as_deref().and_then(providers::icon_site);
+    let Some(domain) = account
+        .institution_domain
+        .filter(|d| !java_is_blank(d))
+        .or_else(|| site.map(str::to_owned))
+    else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let port = DuckDuckGoLogos {

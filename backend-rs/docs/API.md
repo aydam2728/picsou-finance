@@ -454,6 +454,8 @@ ends the sync and releases the provider. A loan's lender is a separate field.
 Banking only). `logoKey` names a logo bundled with the frontend — set on on-chain wallet
 accounts, whose `provider` is a bare ticker, and settable by a client only on an account
 that already carries one; see [the feature notes](../../docs/features/bank-logos.md).
+`hasProviderIcon`, present only when true, says that `GET /api/accounts/{id}/institution-logo` can
+return the icon of the provider's site; it answers 404 while the member's logo switch is off.
 
 `openedAt` is when the member says the wrapper was opened — omitted when they never have. It is
 **not** `createdAt`, which dates the Picsou row: a PEA opened in 2014 and typed in last month has

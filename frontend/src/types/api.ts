@@ -398,6 +398,8 @@ export interface Account {
    * already is the bank. `hasLogo` says only that a logo can be requested, never the domain.
    */
   institution?: { name: string; hasLogo: boolean } | null
+  /** The icon of the provider's own site can stand for the account, behind the same opt-in. */
+  hasProviderIcon?: boolean
   /** Display-only visibility flag; hidden account still syncs normally. */
   hidden: boolean
   /** Member-defined position in the account list; null keeps natural order. Display-only. */

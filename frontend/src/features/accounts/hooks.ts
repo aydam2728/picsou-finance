@@ -7,6 +7,7 @@ import { accountsApi, realEstateApi, type PriceLine } from './api'
 import type { AccountRequest, Account, CrowdfundingLoan, CrowdfundingLoanDetail, DebtRequest, ManualLoanRequest, HoldingResponse, OwnershipRequest, RealEstateMetadataRequest, ScpiPositionRequest, ScpiProvider, TransactionImportRequest, TransactionRequest } from '@/types/api'
 import { euroFundLabelKey, hasSyncedEuroFund } from './euro-fund'
 import { HOLDING_ACCOUNT_TYPES, QUERY_STALE_TIMES } from '@/lib/constants'
+import { managedMemberId } from '@/lib/managed-member'
 
 export interface HoldingWithAccount extends HoldingResponse {
   accountName: string
@@ -418,16 +419,32 @@ export function useAccount(id: number) {
 // ['accounts', id, 'holdings'] with useHoldingsWithLivePrices while running a
 // different queryFn — a cache-collision trap.)
 
+type LogoAccount = Pick<Account, 'id'> & Partial<Pick<Account, 'provider' | 'institution' | 'hasProviderIcon'>>
+
 /**
- * Builds the opt-in logo URL of the bank behind an aggregator account, or `null` when the member
- * has not enabled logos (the same switch as merchant logos) or the account has no logo to ask for.
+ * Builds the opt-in logo URL of the bank behind an aggregator account, or of a provider known only
+ * by its site's icon. `null` when the member has not enabled logos (the same switch as merchant
+ * logos) or the account has no logo to ask for.
  * Returning `null` up front spares a 404 per card; the URL is same-origin, so the auth cookie rides along.
+ *
+ * An `<img>` does not go through axios: the managed profile an admin is viewing is added here. The
+ * icon of a site follows the provider, which a member can edit: naming it in the address makes the
+ * browser ask again rather than show the previous one for a day. The server ignores it.
  */
-export function useInstitutionLogoUrl(): (account: Pick<Account, 'id' | 'institution'>) => string | null {
+export function useInstitutionLogoUrl(): (account: LogoAccount) => string | null {
   const { data: settings } = useBudgetSettings()
   const enabled = settings?.logoFetchEnabled ?? false
   return useCallback(
-    (account) => (enabled && account.institution?.hasLogo ? `/api/accounts/${account.id}/institution-logo` : null),
+    (account) => {
+      const bankLogo = account.institution?.hasLogo ?? false
+      if (!enabled || !(bankLogo || account.hasProviderIcon)) return null
+      const params = new URLSearchParams()
+      if (!bankLogo && account.provider) params.set('provider', account.provider)
+      const memberId = managedMemberId()
+      if (memberId !== null) params.set('memberId', String(memberId))
+      const query = params.toString()
+      return `/api/accounts/${account.id}/institution-logo${query && `?${query}`}`
+    },
     [enabled],
   )
 }

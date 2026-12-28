@@ -8,6 +8,8 @@ use reqwest::StatusCode;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::support::share;
+
 const PASSWORD: &str = "member-pass-1234";
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, 1, 2];
 
@@ -213,4 +215,88 @@ async fn the_per_ip_bucket_refuses_the_sixty_first_request_of_a_minute() {
     let refused = client.get(&logo_path(bare)).send().await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(refused.body.is_empty());
+}
+
+async fn provided_account(app: &TestApp, member_id: i64, provider: &str) -> i64 {
+    let id = bank_account(app, member_id, None).await;
+    picsou::db::query("UPDATE account SET provider = $2 WHERE id = $1")
+        .bind(id)
+        .bind(provider)
+        .execute(&app.state.db)
+        .await
+        .expect("provider");
+    id
+}
+
+/// `hasProviderIcon` as the member reads it on the account: null when it is absent.
+async fn has_provider_icon(client: &Client, id: i64) -> serde_json::Value {
+    let response = client.get(&format!("/api/accounts/{id}")).send().await;
+    response.json()["hasProviderIcon"].clone()
+}
+
+#[tokio::test]
+async fn a_provider_without_a_logo_takes_the_icon_of_its_site() {
+    let (server, app, member, client) = setup().await;
+    icon(&server, "www.caisse-epargne.fr", PNG, "image/png").await;
+    let id = provided_account(&app, member, "Caisse d'Epargne").await;
+
+    assert_eq!(has_provider_icon(&client, id).await, true);
+    let response = client.get(&logo_path(id)).send().await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, PNG);
+}
+
+#[tokio::test]
+async fn an_unknown_provider_has_no_icon_and_fetches_nothing() {
+    let (server, app, member, client) = setup().await;
+    // A label is never turned into a host: only a listed provider is asked for.
+    let id = provided_account(&app, member, "www.example.com").await;
+
+    assert!(has_provider_icon(&client, id).await.is_null());
+    assert_eq!(
+        client.get(&logo_path(id)).send().await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(hits(&server).await, 0);
+}
+
+#[tokio::test]
+async fn a_member_an_account_is_shared_with_is_offered_no_icon() {
+    let (server, app, member, _client) = setup().await;
+    let (_, carol) = app.create_member("carol", PASSWORD).await;
+    enable_logos(&app, carol).await;
+    let id = provided_account(&app, member, "Caisse d'Epargne").await;
+    share(&app, id, carol, "50.000").await;
+    let carol = app.login("carol", PASSWORD).await;
+
+    // The logo route answers the owner only, so the account must not promise one.
+    assert!(has_provider_icon(&carol, id).await.is_null());
+    let list = carol.get("/api/accounts").send().await.json();
+    assert_eq!(list[0]["id"], id);
+    assert!(list[0]["hasProviderIcon"].is_null());
+    assert_eq!(
+        carol.get(&logo_path(id)).send().await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(hits(&server).await, 0);
+}
+
+#[tokio::test]
+async fn the_bank_behind_a_bridge_comes_before_the_site_of_the_provider() {
+    let (server, app, member, client) = setup().await;
+    icon(&server, "chase.com", PNG, "image/png").await;
+    let id = bank_account(&app, member, Some("chase.com")).await;
+    picsou::db::query("UPDATE account SET provider = 'PayPal' WHERE id = $1")
+        .bind(id)
+        .execute(&app.state.db)
+        .await
+        .expect("provider");
+
+    assert_eq!(
+        client.get(&logo_path(id)).send().await.status,
+        StatusCode::OK
+    );
+    let asked = server.received_requests().await.unwrap_or_default();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].url.path(), "/ip3/chase.com.ico");
 }

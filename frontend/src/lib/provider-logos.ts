@@ -106,7 +106,8 @@ export function matchInsurerProviders(query: string): readonly ManualProviderOpt
  * BNP Paribas, Revolut, American Express, Wise, Fortuneo, CIC and Crédit Mutuel use the drawings of
  * the Connections page (`IntegrationLogos.tsx`), so an account wears the mark its connection does.
  * A bank whose drawing there is only an approximation of its logo stays out of this map: an account
- * then shows its kind's glyph rather than a mark its bank does not use.
+ * then shows the opt-in icon of its bank's site, or its kind's glyph, rather than a mark its bank
+ * does not use.
  */
 export const PROVIDER_LOGOS: Record<string, string> = {
   MERIA: '/exchanges/meria.svg',

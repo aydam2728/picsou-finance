@@ -176,6 +176,40 @@ pub fn is_built_in_name(name: &str) -> bool {
         || BUILT_IN_NAMES.iter().any(|n| n.to_lowercase() == name)
 }
 
+/// The site whose icon stands for a provider the frontend bundles no logo for, when the account
+/// has none of its own either (a catalog can still give one to some of them). The host is the one the icon service answers for.
+/// Coinbase has no connector: the label comes from an import or a manual account.
+const ICON_SITES: &[(&str, &str)] = &[
+    (CAISSE_EPARGNE, "www.caisse-epargne.fr"),
+    (SOCIETE_GENERALE, "www.sg.fr"),
+    (HELLO_BANK, "www.hellobank.fr"),
+    ("Hello bank", "www.hellobank.fr"),
+    (BOURSE_DIRECT, "www.boursedirect.fr"),
+    (LINXEA, "www.linxea.com"),
+    (BRICKS, "app.bricks.co"),
+    ("DEGIRO", "www.degiro.com"),
+    ("Interactive Brokers", "www.interactivebrokers.com"),
+    ("Yomoni", "www.yomoni.fr"),
+    ("Binance", "www.binance.com"),
+    ("Coinbase", "www.coinbase.com"),
+    ("Kraken", "www.kraken.com"),
+    ("OKX", "www.okx.com"),
+    ("PayPal", "www.paypal.com"),
+];
+
+/// The site to ask for `provider`'s icon, whatever the case and outer spaces of the label. A
+/// regional bank of Banque Populaire is told as in `is_built_in_name`.
+pub fn icon_site(provider: &str) -> Option<&'static str> {
+    let label = provider.trim().to_lowercase();
+    if label.contains(&BANQUE_POPULAIRE.to_lowercase()) {
+        return Some("www.banquepopulaire.fr");
+    }
+    ICON_SITES
+        .iter()
+        .find(|(name, _)| name.to_lowercase() == label)
+        .map(|(_, site)| *site)
+}
+
 /// AccountService.isProviderValued: a synced CORUM Life, Yomoni or Linxea contract, or a
 /// provider-valued provider.
 pub fn is_provider_valued(account: &Account) -> bool {
@@ -289,6 +323,29 @@ mod tests {
             tracked_isin: None,
             created_at: now,
             updated_at: now,
+        }
+    }
+
+    #[test]
+    fn an_icon_is_asked_for_by_the_label_whatever_its_case() {
+        assert_eq!(icon_site("Caisse d'Epargne"), Some("www.caisse-epargne.fr"));
+        // An exchange stamps its enum name.
+        assert_eq!(icon_site(" BINANCE "), Some("www.binance.com"));
+        for regional in ["Banque Populaire Rives de Paris", "BRED Banque Populaire"] {
+            assert_eq!(icon_site(regional), Some("www.banquepopulaire.fr"));
+        }
+        // Meria's logo is bundled with the frontend.
+        for exchange in crate::sync::exchanges::model::ExchangeType::ALL {
+            let bundled = exchange.as_str() == "MERIA";
+            assert_eq!(
+                icon_site(exchange.as_str()).is_none(),
+                bundled,
+                "{exchange:?}"
+            );
+        }
+        // Bundled by the frontend, longer than a listed label, or no provider at all.
+        for none in ["BNP Paribas", "PayPal Credit", ""] {
+            assert_eq!(icon_site(none), None, "{none:?}");
         }
     }
 

@@ -42,13 +42,14 @@ const TYPE_ICON: Partial<Record<AccountType, PhosphorIcon>> = {
 
 /** What the mark reads: a deleted or a shared account carries less than a full one. */
 type MarkedAccount = Pick<Account, 'id' | 'type'> &
-  Partial<Pick<Account, 'provider' | 'logoKey' | 'logoUrl' | 'institution' | 'realEstate'>>
+  Partial<Pick<Account, 'provider' | 'logoKey' | 'logoUrl' | 'institution' | 'hasProviderIcon' | 'realEstate'>>
 
 /**
  * The account's logo when it has one: the key the member picked, the connector's logo, the
- * brand asset bundled for its provider, then the bank behind a bridge. Otherwise a neutral disc
- * with the kind of property or the family of the account. The old cards fell back to the
- * account's own colour, a hue that meant nothing. `sm` stands beside a name on a single line.
+ * brand asset bundled for its provider, then the opt-in icon of the bank behind a bridge or of
+ * the provider's site. Otherwise a neutral disc with the kind of property or the family of the
+ * account. The old cards fell back to the account's own colour, a hue that meant nothing. `sm`
+ * stands beside a name on a single line.
  */
 export function AccountMark({ account, size = 'md' }: { account: MarkedAccount; size?: 'sm' | 'md' }) {
   const institutionLogoUrl = useInstitutionLogoUrl()

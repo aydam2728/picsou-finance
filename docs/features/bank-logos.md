@@ -1,6 +1,6 @@
 # Feature: Logos on Account Cards
 
-> Last updated: 2026-12-26
+> Last updated: 2026-12-28
 
 ## Context
 
@@ -16,15 +16,16 @@ On-chain wallets fit neither source. `WalletSyncService` writes the native ticke
 
 ### Scope
 
-There are three logo sources, in priority order:
+There are four logo sources, in priority order:
 
 1. **A bundled asset the account points at** (`Account.logoKey`). Only **on-chain wallets** carry one — the API lets a client swap that key, never attach one to an account that has none, so a crypto *exchange* account can't be given a wallet mark either. It wins over everything else because it is the only source a user chose by hand.
 2. **A provider-supplied URL on the account** (`Account.logoUrl`), from the institution catalog. Three paths write it, all server-side and all through `BankLogoResolver`: a **connected** account inherits it from the requisition it was created under, a **manual** account gets it from the bank named in its form (see [The bank a manual account names](#the-bank-a-manual-account-names)), and a **Banque Populaire** sidecar account gets it from its regional bank's name (see [Banque Populaire accounts](#banque-populaire-accounts)). Only **Enable Banking** supplies that catalog — it's the sole active `BankConnectorPort` implementation that returns logos (see [bank-sync.md](./bank-sync.md)). Powens (disabled, experimental) hardcodes `logoUrl = null`.
 3. **A bundled brand asset**, matched on `Account.provider` when neither of the above applies. Currently `MERIA`, Amundi, BoursoBank, La Banque Postale, Trade Republic, CORUM (its SCPI and CORUM Life accounts alike), Natixis Interépargne, Louve Invest, BNP Paribas, Revolut, American Express, Wise, Fortuneo, CIC and Crédit Mutuel (its bank and employee savings accounts alike).
+4. **An icon fetched through the opt-in proxy** (`GET /api/accounts/{id}/institution-logo`), when nothing above applies: the bank behind a SimpleFIN account first (see [simplefin-sync.md](./simplefin-sync.md)), then the site of a listed provider (see [Icon of the provider's site](#icon-of-the-providers-site)). Nothing is requested while the member's logo switch is off.
 
-Properties take none of the three: they have no `provider` to key on, no connector to ask, and no logo key of their own, so `AccountCard` marks them with the glyph for their `propertyKind` instead — see [accounts-overview.md](./accounts-overview.md#account-list). The kind is picked in the property form, so that mark follows a user choice too, but it is chosen as a property attribute rather than from a logo picker.
+Properties take none of the four: they have no `provider` to key on, no connector to ask, and no logo key of their own, so `AccountCard` marks them with the glyph for their `propertyKind` instead — see [accounts-overview.md](./accounts-overview.md#account-list). The kind is picked in the property form, so that mark follows a user choice too, but it is chosen as a property attribute rather than from a logo picker.
 
-Everything else — Binance, Bourse Direct, Finary, and any manual account whose bank the catalog does not list — still shows the color fallback. The user-editable visual fields are `color`, the bank a manual account names, and, on a wallet, that logo key: there is still no free-form logo upload, and no account ever takes a logo URL a client supplied.
+Everything else — Finary, Sofidy, any manual account whose bank neither the catalog nor the icon list knows, and every account of the fourth source while logos are off — still shows the fallback: a neutral glyph in the lists, the color on the card. The user-editable visual fields are `color`, the bank a manual account names, and, on a wallet, that logo key: there is still no free-form logo upload, and no account ever takes a logo URL a client supplied.
 
 ### Capture at connection time
 
@@ -82,7 +83,8 @@ for its logo: the name tier of the matching, the same name an Enable Banking con
 bank carries. The rule is `SyncService.upsertAccount()`'s: set on a new account, filled on an existing
 one only while it is `null`, never overwritten. The lookup runs once per sync, outside any
 transaction; an unconfigured Enable Banking, an outage or a miss leaves the logo `null` and never
-fails the sync. Caisse d'Epargne accounts get no logo this way. See
+fails the sync. Caisse d'Epargne accounts get no logo this way, but take the icon of their bank's
+site (see [Icon of the provider's site](#icon-of-the-providers-site)). See
 [banque-populaire.md](./banque-populaire.md#branding).
 
 ### Bundled provider logos
@@ -94,6 +96,25 @@ The key is the exact string the backend writes as `provider`. For crypto exchang
 Assets live under `frontend/public/` (`exchanges/` for crypto, `providers/` otherwise) rather than being imported from `src/assets/` like the app's own logo: a missing file then degrades to the account's color circle — exactly what a logo-less account already shows — instead of failing the build. The trade-off is that a typo'd or missing path is invisible at runtime, so `provider-logos.test.ts` expands `import.meta.glob('../../public/**/*.{svg,png}')` and asserts every mapped path exists on disk.
 
 Nothing is written to the database and no backend change was needed: an existing Meria, Amundi, BoursoBank, Trade Republic, CORUM, Natixis Interépargne or Louve Invest account picks the logo up on the next render, and demo mode gets it for free.
+
+### Icon of the provider's site
+
+Some providers have neither a catalog entry nor a mark we can bundle: Caisse d'Epargne, Banque
+Populaire (when the catalog gave nothing), Société Générale, Hello bank!, Bourse Direct, Linxea,
+Bricks, DEGIRO, Interactive Brokers, Yomoni, Binance, Coinbase, Kraken, OKX and PayPal. For them
+`icon_site()` (`backend-rs/src/ledger/providers.rs`) maps the `provider` label to the host of the
+provider's site, and the account response carries `hasProviderIcon`, so the frontend knows an icon
+can be asked for without ever seeing the host.
+
+The rest is the proxy SimpleFIN banks already use, unchanged: the member's logo switch (off by
+default), the per-IP bucket, the fixed icon host, the check that the bytes are a small raster
+image, and the in-memory cache. The label is only compared with the list, never turned into a host.
+A member the account is shared with is offered no icon: the route answers the owner only.
+
+The label must match the list, whatever its case. The frontend puts it in the icon's address, which
+the server ignores: the response is cached for a day, and a manual account whose bank changes has to
+ask again. It also adds the managed profile an admin is viewing, since an `<img>` does not go
+through the API client that does so for every other request.
 
 ### The wallet logo key
 
@@ -108,9 +129,9 @@ Nothing is written to the database and no backend change was needed: an existing
 
 ### Rendering
 
-`AccountMark` (`frontend/src/components/shared/AccountMark.tsx`) is the mark of an account wherever one is listed: the accounts page, the home page's favourites, a goal's accounts, the accounts the family shares, the deleted accounts, and the connections page's lists (once per connection there, beside its name). Lists of checkboxes (a goal's form, the export, what to share) keep the bare name: Astryx's `CheckboxInput` takes a text label only. It tries the key, `logoUrl`, the bundled asset, then the bank behind a bridge (`useInstitutionLogoUrl`), and ends on a neutral glyph for the kind of account.
+`AccountMark` (`frontend/src/components/shared/AccountMark.tsx`) is the mark of an account wherever one is listed: the accounts page, the home page's favourites, a goal's accounts, the accounts the family shares, the deleted accounts, and the connections page's lists (once per connection there, beside its name). Lists of checkboxes (a goal's form, the export, what to share) keep the bare name: Astryx's `CheckboxInput` takes a text label only. It tries the key, `logoUrl`, the bundled asset, then the icon of the bank behind a bridge or of the provider's site (`useInstitutionLogoUrl`), and ends on a neutral glyph for the kind of account. The Family page and the deleted accounts stop at the bundled asset: the icon route answers only the owner of a live account.
 
-`AccountAvatar` resolves `logoKeyUrl(logoKey) ?? logoUrl ?? providerLogoUrl(provider)` — the three sources of the Scope section, in that order. `AccountCard.tsx`'s `AccountAvatar` and `AddAccountModal.tsx`'s `InstitutionLogo` are built on the shared `Avatar`/`AvatarImage`/`AvatarFallback` primitives (`frontend/src/components/ui/avatar.tsx`, Radix-based) rather than a hand-rolled `<img onError>` + `useState`. Radix re-attempts loading whenever `src` changes (e.g. a null logo becoming valid after backfill) and falls back to the color circle / `Landmark` icon automatically on load failure, with no risk of a stale `failed` flag latching across re-renders. The account detail page (`AccountDetailPage.tsx`) was intentionally left untouched — it uses `account.color` as a small decorative dot, not as the account's primary identity. (The accounts page's PnL chart, which coloured its lines the same way, has since been replaced by one green curve.)
+`AccountAvatar` resolves `logoKeyUrl(logoKey) ?? logoUrl ?? providerLogoUrl(provider)` — the first three sources of the Scope section, in that order — then the opt-in icon. `AccountCard.tsx`'s `AccountAvatar` and `AddAccountModal.tsx`'s `InstitutionLogo` are built on the shared `Avatar`/`AvatarImage`/`AvatarFallback` primitives (`frontend/src/components/ui/avatar.tsx`, Radix-based) rather than a hand-rolled `<img onError>` + `useState`. Radix re-attempts loading whenever `src` changes (e.g. a null logo becoming valid after backfill) and falls back to the color circle / `Landmark` icon automatically on load failure, with no risk of a stale `failed` flag latching across re-renders. The account detail page (`AccountDetailPage.tsx`) was intentionally left untouched — it uses `account.color` as a small decorative dot, not as the account's primary identity. (The accounts page's PnL chart, which coloured its lines the same way, has since been replaced by one green curve.)
 
 ### Key files
 
@@ -131,6 +152,8 @@ Nothing is written to the database and no backend change was needed: an existing
 - `backend-rs/src/sync/wallets/` — `DEFAULT_LOGO_KEY`, written at account creation
 - `AccountService.java` — `normalizeLogoKey()`: a key is swappable only where one is already stored, and `update()` keeps it when the request omits it
 - `frontend/src/lib/provider-logos.ts` — `PROVIDER_LOGOS` + `LOGO_KEYS` maps, `providerLogoUrl()` / `logoKeyUrl()`; `HOLDING_PREFIX_LOGOS` + `bundledHoldingLogoUrl()` for provider-only fund lines (see [holding-logos.md](./holding-logos.md#bundled-marks-for-provider-only-funds))
+- `backend-rs/src/ledger/providers.rs` — `icon_site()`: the providers known by the icon of their site
+- `backend-rs/src/accounts/institution_logo.rs` — the opt-in icon proxy, for the bank behind a bridge and for those sites
 - `frontend/src/components/shared/LogoPicker.tsx` — the wallet's blockchain/Ledger choice
 - `frontend/src/components/shared/AccountForm.tsx` — renders the picker for accounts that carry a key
 - `frontend/public/exchanges/meria.svg` — Meria's mark
@@ -159,6 +182,8 @@ Nothing is written to the database and no backend change was needed: an existing
 | A key stored on the account, not a logo derived from `provider` | A wallet's `provider` is its native ticker, so a provider map can't reach it — and no connector can know whether an address is a Ledger. Storing the choice is also what makes it follow the user across devices and family members, like `color` | Extending `PROVIDER_LOGOS` with every ticker (wrong mark for a Ledger, and unbounded); remembering the choice in `localStorage` (per-browser, invisible to the rest of the family) |
 | An opaque slug column, validated by regex | Mirrors how `color` is stored: the backend persists a value it doesn't interpret, the frontend owns what it means. Adding a wallet asset stays a frontend-only change | A Postgres enum or a backend whitelist of keys (a migration + release per asset); writing the asset path itself into `logoUrl` (the backend would be storing a frontend URL, and a member-editable one at that — exactly the injection the capture step avoids) |
 | A key swappable only where one already exists, in the picker *and* in `AccountService` | An on-chain wallet is the only account with a genuine choice to make; every other account's logo is determined by its connector or its provider name. Gating on the stored key means no new field has to be plumbed through just to answer "is this a wallet?" — and applying the same test server-side keeps that contract true for a client that isn't the picker | A picker on every `CRYPTO` account, or a backend that accepts a key on any of them (would let an exchange account override its own brand mark); an `isWallet` flag added to `AccountResponse` |
+| The opt-in icon proxy for the providers left without a mark | The proxy, its limits and its switch already exist for SimpleFIN banks; a host per provider is all it lacked. It asks a public icon service, not the provider's site, so the WAF that ruled out a favicon fetcher for Meria is not in the way | Bundling these brands (each asset to source and to keep up to date, and our own drawings of some only approximate the logo); a favicon fetcher of our own (the WAF above) |
+| `hasProviderIcon` on the account, rather than a second list in the frontend | One list decides both what is offered and what is fetched, so they cannot drift apart | The same labels repeated in `provider-logos.ts` |
 | `color` kept as-is on every account | Still used by the detail page dot; removing it means deciding what replaces it there | Drop `color` once a logo exists |
 | Best-effort backfill via re-search, not a migration | A migration can't make network calls safely; re-searching on the next scheduled/manual sync is free and self-healing | One-off backfill script at deploy time |
 | Backfill only overwrites `logoUrl` when it was `null` | Never clobbers a logo the user already got from a real connection | Always refresh from the latest search result |
@@ -168,6 +193,7 @@ Nothing is written to the database and no backend change was needed: an existing
 - **Powens never provides a logo.** `PowensBankConnector.searchInstitutions()` hardcodes `logoUrl = null` for every result. If Powens is ever re-enabled, its accounts will always show the color fallback until the adapter is updated.
 - **Backfill match is best-effort, bounded to one attempt.** `ensureLogoUrl()` matches by institution id first, then falls back to a case-insensitive name match, scoped to the requisition's own country. A renamed institution on the provider side may never match — `logoBackfillAttemptedAt` prevents retrying forever, and the account just keeps showing its color, which degrades gracefully.
 - **A bundled logo is keyed on a free-text column.** `Account.provider` is written by each connector with no shared enum, so renaming what `CryptoExchangeSyncService` stores (today `ExchangeType.name()`), what `AmundiSyncService` or `BoursoSyncService` stores, or the `"Trade Republic"` literal in `TradeRepublicSyncService` silently drops the logo back to the color circle. The lookup is case-insensitive, which absorbs a `Meria`/`MERIA` change but nothing more — and Amundi's key carries an accent, so it is also sensitive to Unicode normalization.
+- **The icon list is keyed on the same free-text column.** Renaming what a connector writes as `provider` drops the icon back to the fallback. Some sites answer the icon service on one host only (`www.boursedirect.fr`, not `boursedirect.fr`), and Sofidy's icon is an SVG, which the proxy refuses: check a host before listing it.
 - **A bundled mark needs its own margin.** The avatar is a circle, so the square the image is fitted into is inscribed in it: a mark drawn edge to edge in its `viewBox` gets its corners clipped, and a wide one loses its ends. Brand SVGs ship cropped tight to the artwork, so `trade-republic.svg` and `blockchain.svg` carry a deliberately padded `viewBox`. Padding the avatar instead was rejected — it would shrink every Enable Banking logo, and those already come with their own whitespace.
 - **A mapped asset that isn't there fails silently.** `public/` files aren't resolved at build time, so a typo in `PROVIDER_LOGOS` just yields a 404 and the usual color fallback. `provider-logos.test.ts` is the only thing that catches it — keep it in step when adding an entry.
 - **Changing the account type clears the logo, for good.** A key survives only on a `CRYPTO` account that already stores one (`AccountService.normalizeLogoKey()`). Retyping a wallet and retyping it back does not restore the mark: the account now has no stored key, so neither the picker nor a hand-written `PUT` can put one back, and the next sync won't re-seed it either since the connector only writes the key at account creation.
@@ -195,6 +221,8 @@ Nothing is written to the database and no backend change was needed: an existing
 
 - `SyncServiceTest.java` — logo resolved server-side at `initiateConnection()` by exact institution id; logo copied from `Requisition` to a new `Account`; backfill sets `Requisition.logoUrl` on resync scoped by country; backfill isn't retried once `logoBackfillAttemptedAt` is set; id match wins over a same-named institution from another country; a failed backfill lookup doesn't break the sync.
 - `frontend/src/components/shared/AccountCard.test.tsx` — renders the logo image when the (stubbed) image load succeeds, the color fallback when absent, falls back when the image load fails, renders the bundled asset for a provider with no `logoUrl`, and prefers a connector-supplied `logoUrl` over a bundled one. Its `MockImage` must invoke `load`/`error` listeners with an `{ currentTarget }` event — Radix's `handleLoad` reads it, and calling them bare throws inside Radix instead of failing the assertion.
+- `frontend/src/components/shared/AccountMark.test.tsx` — the icon of a provider's site: asked for with logos on, never with logos off, a new address when the provider changes or for a managed profile, the glyph when it does not load, and a bundled asset first.
+- `backend-rs/tests/integration/accounts/institution_logo.rs` — the proxy: its limits, its cache, and for a provider's site: served for a listed provider, nothing fetched for an unknown one or for a member the account is shared with, the bank behind a bridge first.
 - `frontend/src/components/shared/AccountForm.test.tsx` — the picked bank and its institution id
   reach the submitted request, and a hand-typed one submits with no id. `provider` is written
   through `setValue` rather than being registered by the input, so this is what proves the value
