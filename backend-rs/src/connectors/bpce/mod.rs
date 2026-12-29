@@ -5,7 +5,8 @@
 //!
 //! The password never reaches Picsou: /initiate answers with the bank's keypad, the user clicks
 //! it in the browser, /keypad forwards only the positions and /complete waits for the phone
-//! approval. Only the approved session and encrypted identifier survive login.
+//! approval. Only the approved session, what the bank knows its browser by and the identifier
+//! survive login, all encrypted.
 
 mod adapter;
 mod commit;
@@ -668,6 +669,28 @@ pub async fn stored_login(state: &AppState, bank: &Bank, member_id: i64) -> AppR
         ),
     )
     .into())
+}
+
+/// Puts what the last login left in the sidecar's browser into the body of the next one, so the
+/// bank recognises the device as it does a browser. It is part of the session state, which outlives
+/// the bank session until the member disconnects. Without one, or with one that cannot be read, the
+/// login starts as from a new device.
+pub async fn with_known_device(
+    state: &AppState,
+    bank: &Bank,
+    member_id: i64,
+    mut body: serde_json::Value,
+) -> AppResult<serde_json::Value> {
+    let device = session::find(&state.db, bank.codes, member_id)
+        .await?
+        .and_then(|session| state.crypto.decrypt(&session.session_state).ok())
+        .and_then(|plain| serde_json::from_str::<serde_json::Value>(&plain).ok())
+        .and_then(|mut plain| plain.get_mut("device").map(serde_json::Value::take))
+        .filter(serde_json::Value::is_object);
+    if let Some(device) = device {
+        body["device"] = device;
+    }
+    Ok(body)
 }
 
 /// The identifier inside a stored ciphertext, or None when it is unreadable or blank.

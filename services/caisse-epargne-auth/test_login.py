@@ -12,13 +12,13 @@ import asyncio
 import json
 import logging
 import re
+import time
 import unittest
 from unittest.mock import patch
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from bpce import login
-from bpce import replay
+from bpce import device, login, replay
 import main
 from bpce.testing import (
     AUTHORIZE_URL,
@@ -107,6 +107,128 @@ class LoginTestBase(unittest.IsolatedAsyncioTestCase):
 
     def log_text(self) -> str:
         return "\n".join(self.logs.lines)
+
+
+NOW = 1_800_000_000.0
+YEAR = 365 * 24 * 3600
+
+
+def kept_cookie(**more) -> dict:
+    return {
+        "name": "device", "value": "DEVICE-SECRET", "domain": ".caisse-epargne.fr", "path": "/",
+        "expires": time.time() + YEAR, "httpOnly": True, "secure": True, "sameSite": "Lax", **more,
+    }
+
+
+class KeptDeviceTest(LoginTestBase):
+    """What a login leaves in the browser comes back at the next one, like in a member's own."""
+
+    def test_only_what_outlives_the_browser_on_the_banks_domain_is_kept(self):
+        lasting = kept_cookie(expires=NOW + YEAR)
+        storage = {"origin": "https://www.icgauth.caisse-epargne.fr", "localStorage": [{"name": "id", "value": "x"}]}
+        kept = device.clean(main.SITE, {
+            "cookies": [
+                lasting,
+                kept_cookie(name="session", expires=-1),
+                kept_cookie(name="soon", expires=NOW + 3600),
+                kept_cookie(name="other", domain=".example.com", expires=NOW + YEAR),
+                kept_cookie(name="lookalike", domain="evilcaisse-epargne.fr", expires=NOW + YEAR),
+                kept_cookie(name="broken", expires="never"),
+                "text",
+            ],
+            "origins": [
+                storage,
+                {"origin": "https://evil.example.com", "localStorage": [{"name": "id", "value": "x"}]},
+                {"origin": "http://www.caisse-epargne.fr", "localStorage": [{"name": "id", "value": "x"}]},
+                {"origin": "https://www.caisse-epargne.fr", "localStorage": []},
+            ],
+        }, NOW)
+        self.assertEqual(kept, {"cookies": [lasting], "origins": [storage]})
+        self.assertEqual(device.clean(main.SITE, kept, NOW), kept)
+        # A year later the cookie is gone, and a jar with nothing lasting is no device.
+        self.assertEqual(device.clean(main.SITE, kept, NOW + YEAR), {"cookies": [], "origins": [storage]})
+        for nothing in (None, "x", [], {}, {"cookies": [kept_cookie(expires=-1)]}, {"cookies": 1, "origins": 2}):
+            self.assertIsNone(device.clean(main.SITE, nothing, NOW))
+
+    def test_a_storage_too_large_keeps_the_cookies(self):
+        lasting = kept_cookie(expires=NOW + YEAR)
+        big = {"origin": "https://www.caisse-epargne.fr", "localStorage": [{"name": "n", "value": "x" * device.MAX_LENGTH}]}
+        self.assertEqual(
+            device.clean(main.SITE, {"cookies": [lasting], "origins": [big]}, NOW),
+            {"cookies": [lasting], "origins": []},
+        )
+
+    async def test_a_login_hands_back_the_device_and_the_next_one_starts_from_it(self):
+        self.world.cookies.append(kept_cookie())
+        first = json.loads(await login.complete(await self.securpass()))
+        self.assertEqual([c["name"] for c in first["device"]["cookies"]], ["device"])
+        self.assertNotIn("storage_state", self.world.context_kwargs[0])
+
+        # The bank knows the device: no approval page, straight to the client space.
+        self.world.after_valider = "client"
+        started = await login.initiate(main.SITE, CUSTOMER_ID, known_device=first["device"])
+        self.assertEqual(self.world.context_kwargs[1]["storage_state"], first["device"])
+        await self.keypad(started["processId"])
+        again = json.loads(await login.complete(started["processId"]))
+        self.assertEqual(again["device"], first["device"])
+        self.assertIn("known device=True, approval asked=False", self.log_text())
+        self.assertNotIn("DEVICE-SECRET", self.log_text())
+        self.assertClean()
+
+    async def test_the_bank_may_still_ask_for_an_approval(self):
+        kept = {"cookies": [kept_cookie()], "origins": []}
+        started = await login.initiate(main.SITE, CUSTOMER_ID, known_device=kept)
+        await self.keypad(started["processId"])
+        await login.complete(started["processId"])
+        self.assertIn("known device=True, approval asked=True", self.log_text())
+
+    async def test_a_device_that_does_not_open_the_login_page_costs_a_second_opening_only(self):
+        for fault in ("context", "goto", "page"):
+            with self.subTest(fault), patch.object(login, "KNOWN_DEVICE_OPEN_SECONDS", 0.05):
+                self.world = World()
+                self.world.known_device_fault = fault
+                started = await login.initiate(main.SITE, CUSTOMER_ID, known_device={"cookies": [kept_cookie()]})
+                self.assertEqual(["storage_state" in k for k in self.world.context_kwargs], [True, False])
+                self.assertEqual(len(self.world.fills), 1)
+                # The first browser's requests are not this login's.
+                self.assertEqual(login._pending[started["processId"]].authorize_requests, [])
+                self.assertEqual([c for c in self.world.still_open() if c.startswith("context")], [f"context#{len(self.world.contexts)}"])
+                await login.close_all()
+                self.assertClean()
+        self.assertNotIn("KEPT-DEVICE", self.log_text())
+
+    async def test_an_unreadable_device_is_no_device_and_takes_no_slot(self):
+        broken = {"cookies": [], "origins": [{"origin": "https://[bad", "localStorage": [{"name": "n", "value": "v"}]}]}
+        await login.initiate(main.SITE, CUSTOMER_ID, known_device=broken)
+        self.assertNotIn("storage_state", self.world.context_kwargs[0])
+        self.assertEqual(login.browsers_in_use(), 1)
+
+    async def test_an_unreadable_storage_never_fails_the_login(self):
+        self.world.fail_on["storage_state"] = playwright_error("DEVICE-SECRET")
+        state = json.loads(await login.complete(await self.securpass()))
+        self.assertNotIn("device", state)
+        self.assertNotIn("DEVICE-SECRET", self.log_text())
+
+    async def test_a_storage_that_never_answers_does_not_lose_an_approved_login(self):
+        self.world.hang_on.add("storage_state")
+        # The second case is an approval that comes just before the deadline of the whole call.
+        for limit, seconds in (("DEVICE_READ_SECONDS", 0.01), ("COMPLETE_DEADLINE_SECONDS", 1)):
+            with self.subTest(limit), patch.object(login, limit, seconds):
+                state = json.loads(await login.complete(await self.securpass()))
+                self.assertTrue(state["cookies"])
+                self.assertNotIn("device", state)
+
+    def test_a_renewed_session_keeps_the_device(self):
+        kept = {"cookies": [kept_cookie()], "origins": []}
+        raw = json.dumps({
+            "cookies": [{"name": "SSO", "value": "old", "domain": ".caisse-epargne.fr", "path": "/"}],
+            "authorizeParams": {"client_id": "c", "redirect_uri": "https://x.caisse-epargne.fr/"},
+            "device": kept,
+        })
+        client = replay.new_client()
+        client.cookies.set("SSO", "new", domain=".caisse-epargne.fr", path="/")
+        renewed = json.loads(replay._renewed_state(main.SITE, replay.parse_session_state(raw), client))
+        self.assertEqual((renewed["cookies"][0]["value"], renewed["device"]), ("new", kept))
 
 
 class HappyPathTest(LoginTestBase):

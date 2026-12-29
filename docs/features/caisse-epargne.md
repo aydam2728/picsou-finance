@@ -1,6 +1,6 @@
 # Feature: Caisse d'Epargne sync
 
-> Last updated: 2026-12-26
+> Last updated: 2026-12-28
 > Status: sidecar, backend and frontend are in the codebase. `docker/docker-compose.yml` runs the `caisse-epargne-auth` sidecar; `backend-rs/src/sidecars.tsv` gives the backend its URL. The user connects from the Sync page (Caisse d'Epargne tab) or the add-account modal: the bank's virtual keypad replaces the sign-in form, the user clicks their own digits, then approves in Sécur'Pass. There is no keypad table: the sidecar never maps a key image to a digit. Scheduled imports reuse the approved session while it remains valid. Tested offline only: no test covers a full login against the real bank, and the card-transaction `accountIds` is still unverified live (see the sidecar README).
 
 ## Scheduled imports
@@ -40,7 +40,7 @@ before claiming a successful PER import.
 - `DELETE /api/caisse-epargne/session` deletes the stored row and answers `{removed, bankSessionRevoked: false, message}`. **It does not revoke the bank session**, which may stay active until it expires. The UI must say so and must not claim a logout.
 - The sync fetches outside any transaction, validates the whole snapshot, then writes every account and its transactions in one transaction. A failure on any account rolls all of them back.
 
-### Storage (session cookies and identifier, never the password)
+### Storage (session cookies, device and identifier, never the password)
 
 Its session is a `sidecar_session` row with `bank = 'CAISSE_EPARGNE'` (table `caisse_epargne_session` from `V109` until `V142`). The password and the Secur'Pass are never stored. The session state is encrypted with `CryptoEncryption`. Since `V145`, `encrypted_credentials` holds the identifier of the last successful login (`{"customerId": …}`, encrypted with `CryptoEncryption`) so a reconnect does not ask for it again (see "Remembered identifier" below). It never holds the password, so it cannot drive an unattended login. A session the bank rejects (`SESSION_EXPIRED`) or Picsou cannot read (`INVALID_SESSION_STATE`) becomes inactive and the user must reconnect: it cannot be renewed silently. `last_sync_error` is a CHECK listing exactly `SidecarBank.CAISSE_EPARGNE.codes()`. `unsupported_contracts` holds the last list of contracts the bank reported but Picsou does not import.
 
@@ -112,7 +112,7 @@ Login is three backend calls that drive the sidecar's browser login (`POST /init
 | `POST /api/caisse-epargne/auth/complete` | `{processId}` | `{connected: true}` |
 
 - Bodies are read strictly: an unexpected field (a password, typically) is refused, never ignored. `customerId` is 1 to 20 digits, or empty to reuse the remembered identifier; `positions` is 6 to 12 indexes, each 0 to 9, in the user's click order. Anything else is a 4xx before the sidecar is called and before an attempt is consumed.
-- **No password reaches Picsou.** It only exists in the user's browser, as clicks on key images. The positions are the password in disguise: they are never stored, logged, echoed or put in an error, and the adapter's request bodies redact the identifier and the positions in `toString`. Only the session cookies and the identifier are stored, both encrypted.
+- **No password reaches Picsou.** It only exists in the user's browser, as clicks on key images. The positions are the password in disguise: they are never stored, logged, echoed or put in an error, and the adapter's request bodies redact the identifier and the positions in `toString`. Only the session cookies, the [device](#a-device-the-bank-knows) and the identifier are stored, all encrypted.
 - The keypad the sidecar returns is checked before it is shown: exactly 10 images in 5 columns, each a PNG data URI of at most 16 KB with a plain base64 payload. Anything else is `KEYPAD_CHANGED` and the process is never registered. The UI renders the images with `<img src>`.
 - **No retry anywhere.** A wrong password consumes a bank attempt and can lock the account. The adapter has no retry filter (asserted against a real HTTP server), the service calls the sidecar once per request, and each step takes the process id out before calling the sidecar, so a failure cannot be replayed from the backend. `/keypad` is accepted once per process.
 - Rate limits per IP: `/auth/initiate` **3 per 15 minutes** (`caisseEpargneAuthBuckets`, stricter than Bourso's 5); `/auth/keypad` 5 per 15 minutes in its own bucket, so it never eats a login attempt. A refused call answers 429 with `Retry-After`. `/auth/complete` takes no secret and draws from no bucket.
@@ -120,6 +120,22 @@ Login is three backend calls that drive the sidecar's browser login (`POST /init
 - On success `completeAuth` stores the encrypted session and the encrypted identifier through `storeSession` and does **not** queue a sync. A failed login never deactivates or deletes an existing session; only a sync that ends `SESSION_EXPIRED` or `INVALID_SESSION_STATE` does.
 - Timeouts: `/initiate` 90 s, `/keypad` 70 s, `/complete` 170 s (above the sidecar's 150 s wait for the phone).
 - No proxy timeout sits in front of them (Tomcat has none): the sidecar's own deadlines (80 s, 60 s and 160 s, `services/base/bpce/login.py`) end each call before the backend's wait above.
+
+### A device the bank knows
+
+A finished login also stores what its browser would have kept: the bank's lasting cookies and local
+storage, under `device` in the encrypted session state (`services/base/bpce/device.py`). The next
+`/initiate` sends it back and the browser starts from it, so the bank can recognise Picsou as it
+does a member's own browser. The bank decides whether to ask for a Sécur'Pass approval; when it
+does not, `/complete` finds the client space open and answers at once. The device outlives an
+expired session and goes with a disconnect. A device that does not lead to the login page is dropped
+for that login, which starts again from an empty browser before anything is typed. Disconnecting the
+bank and connecting it again also starts from a new device. Banque Populaire shares it
+([ADR](../decisions/2026-12-22-bpce-known-device.md)).
+
+**Rolling back.** An older sidecar refuses a login that sends a device, and drops the device when it
+renews a session, which the backend then refuses. Roll the app and the sidecars back together. If a
+login or an import still fails, disconnect the bank and connect it again.
 
 ### Remembered identifier
 

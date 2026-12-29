@@ -1,6 +1,6 @@
 # Feature: Banque Populaire sync
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-28
 > Status: sidecar, backend and frontend are in the codebase. Docker Compose (profile `banque-populaire`) and the Helm chart run the `banque-populaire-auth` sidecar. The user connects from the Sync page (Banque Populaire tab) or the add-account modal: they pick their regional bank, type their identifier, click their own digits on the bank's keypad, then approve in Sécur'Pass. Scheduled imports reuse the approved session while it remains valid. Full logins and syncs through Picsou ran against real Rives de Paris (2026-11-05) and Val de France (2026-11-08, 2026-11-28) accounts (see "Verification boundaries").
 
 ## Scheduled imports
@@ -47,7 +47,7 @@ Banque Populaire runs the BPCE platform that Caisse d'Epargne runs, so this conn
 
 ### Storage
 
-Sessions are `sidecar_session` rows with `bank = 'BANQUE_POPULAIRE'`, as Caisse d'Epargne's are. `V134` first created a `banque_populaire_session` table; `V147` copied its rows as stored and dropped it. The bank's branch of `ck_sidecar_session_last_sync_error` lists the same 11 codes as Caisse d'Epargne, and `region` (`VARCHAR(32)`) is set on every Banque Populaire row and null on every other bank (`ck_sidecar_session_region`, listing the 12 `BanquePopulaireRegion` names). It stores the cookies encrypted; no password and no Sécur'Pass approval is stored. Since `V148`, `encrypted_credentials` stores the identifier of the last successful login (`{"customerId": …}`, encrypted with `CryptoEncryption`) so a reconnect does not ask for it again; a reconnect with a remembered identifier always goes back to the region stored on the row. Disconnecting deletes the row, identifier included, and a bank rejection of the remembered identifier forgets it. The region is stored in clear: it is not a secret, it names the bank. A new login replaces the row, region included. External ids are prefixed `bp_`.
+Sessions are `sidecar_session` rows with `bank = 'BANQUE_POPULAIRE'`, as Caisse d'Epargne's are. `V134` first created a `banque_populaire_session` table; `V147` copied its rows as stored and dropped it. The bank's branch of `ck_sidecar_session_last_sync_error` lists the same 11 codes as Caisse d'Epargne, and `region` (`VARCHAR(32)`) is set on every Banque Populaire row and null on every other bank (`ck_sidecar_session_region`, listing the 12 `BanquePopulaireRegion` names). It stores the cookies, and the [device the bank knows](caisse-epargne.md#a-device-the-bank-knows), encrypted; no password and no Sécur'Pass approval is stored. Since `V148`, `encrypted_credentials` stores the identifier of the last successful login (`{"customerId": …}`, encrypted with `CryptoEncryption`) so a reconnect does not ask for it again; a reconnect with a remembered identifier always goes back to the region stored on the row. Disconnecting deletes the row, identifier included, and a bank rejection of the remembered identifier forgets it. The region is stored in clear: it is not a secret, it names the bank. A new login replaces the row, region included. External ids are prefixed `bp_`.
 
 ### Branding
 

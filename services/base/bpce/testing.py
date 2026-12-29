@@ -123,7 +123,11 @@ class World:
         self.css_override: str | None = None  # every key shows this CSS value
         self.identifier_ok = True
         self.identifier_error = True  # a refused identifier shows an error banner
-        self.after_valider = "securpass"  # securpass | securpass_text | error | nothing
+        # securpass | securpass_text | client (the bank knows the device) | error | nothing
+        self.after_valider = "securpass"
+        # What a kept device breaks: None | context | goto | page (one without the first field)
+        self.known_device_fault: str | None = None
+        self.origins: list[dict] = []  # local storage the browser holds at the end
         self.after_push = "approve"  # approve | refuse | never | erreur
         self.approve_after_reads = 6
         self.authorize_url = authorize_url
@@ -186,6 +190,9 @@ class World:
         if name in self.fail_on:
             raise self.fail_on[name]
 
+    def device_breaks(self, step: str) -> bool:
+        return self.known_device_fault == step and "storage_state" in self.context_kwargs[-1]
+
     async def maybe_hang(self, name: str) -> None:
         if name in self.hang_on:
             await asyncio.Event().wait()
@@ -240,6 +247,8 @@ class FakeBrowser:
     async def new_context(self, **kwargs):
         self.world.maybe_fail("new_context")
         self.world.context_kwargs.append(kwargs)
+        if self.world.device_breaks("context"):
+            raise playwright_error("KEPT-DEVICE")
         ctx = FakeContext(self.world, f"context#{len(self.world.contexts) + 1}")
         self.world.contexts.append(ctx)
         self.world.opened.append(ctx.name)
@@ -311,6 +320,11 @@ class FakeContext:
 
     async def cookies(self, *_a):
         return [dict(c) for c in self.world.cookies]
+
+    async def storage_state(self, **_kw):
+        self.world.maybe_fail("storage_state")
+        await self.world.maybe_hang("storage_state")
+        return {"cookies": await self.cookies(), "origins": self.world.origins}
 
     async def close(self):
         self.world.closed.append(self.name)
@@ -389,7 +403,13 @@ class FakePage:
         await self.world.maybe_hang("goto")
         self.world.gotos.append(url)
         self.world.events.append("goto")
+        if self.world.device_breaks("goto"):
+            raise playwright_error("KEPT-DEVICE")
         self.stage, self._url = "identifier", self.world.identifier_url
+        if self.world.device_breaks("page"):
+            # Straight to the client space, which makes its authorize request.
+            self.stage, self._url = "elsewhere", self.world.client_url
+            self._emit_authorize(self.world.decoy_authorize_url)
 
     async def reload(self, **_kw):
         self.reloads += 1
@@ -424,6 +444,8 @@ class FakePage:
                 self.stage, self._url = "securpass", self.world.securpass_url
             elif outcome == "securpass_text":
                 self.stage = "securpass"
+            elif outcome == "client":
+                self._resolve_push()
             elif outcome == "error":
                 self.stage, self.error_visible = "refused", True
             else:
@@ -483,6 +505,10 @@ class FakeLocator:
             return page.error_visible
         if self.selector == login.SECURPASS_SELECTOR:
             return page.stage == "securpass" and page.world.after_valider == "securpass_text"
+        if self.selector == login.IDENTIFIER_INPUT:
+            return page.stage == "identifier"
+        if self.selector == login.REGION_TRIGGER:
+            return bool(await self.count())
         if self.selector == COOKIE_BANNER_BUTTON:
             return page.world.cookie_banner and not page.world.cookie_banner_dismissed
         return False

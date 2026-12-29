@@ -30,6 +30,8 @@ Login (`/initiate`, `/complete`): 400 INVALID_REQUEST, 401 INVALID_CREDENTIALS,
   failure returns HTTP 200 with only sessionState and collectionError.
 """
 
+from typing import Any
+
 import httpx
 from bpce import login, replay
 from bpce.accounts import AccountRead
@@ -158,6 +160,9 @@ class InitiateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", repr=False)
 
     customerId: str = Field(min_length=1, max_length=200)
+    # What the last login left in the browser (the `device` of its session state), so the bank
+    # recognises it. Unreadable or stale parts are ignored, never an error.
+    device: dict[str, Any] | None = None
 
 
 class KeypadRequest(BaseModel):
@@ -184,7 +189,7 @@ async def initiate(req: InitiateRequest) -> dict:
     # One attempt: no retry here or anywhere. Only the identifier goes in; the pad
     # images come back for the user to click himself.
     try:
-        return await login.initiate(SITE, req.customerId)
+        return await login.initiate(SITE, req.customerId, known_device=req.device)
     except login.LoginError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.code) from None
     except Exception:

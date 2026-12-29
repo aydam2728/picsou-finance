@@ -36,7 +36,8 @@ start when the variable is missing or blank.
 `{"cookies": [{"name","value","domain","path"}], "authorizeParams": {...}}`.
 `authorizeParams` is the authorize query captured at login; it is opaque apart
 from `client_id` and `redirect_uri`, which the token request repeats. Each
-cookie keeps its own domain and path.
+cookie keeps its own domain and path. An optional `device` holds what the login left in the browser
+(`services/base/bpce/device.py`); it is kept through a renewal and never sent by a replay.
 
 | HTTP | `detail` | Meaning |
 | --- | --- | --- |
@@ -318,7 +319,8 @@ every connection. Measured live on 2026-10-07: they are stable inside one login
 (60 s, and across a reload) but different at the next one, so a fixed
 image→digit table can never work.
 
-`POST /initiate` body `{"customerId": "<digits, 1-20>"}`
+`POST /initiate` body `{"customerId": "<digits, 1-20>"}`, and `device` when the last session state
+had one: the browser starts from it.
 
 | HTTP | Body | Meaning |
 | --- | --- | --- |
@@ -331,7 +333,8 @@ image→digit table can never work.
 `POST /keypad` body `{"processId": "<from initiate>", "positions": [3, 0, 5, ...]}`
 clicks those positions (6 to 12 of them, each 0-9, in the user's order), then
 Valider once, then waits for the Sécur'Pass page. 200
-`{"processId", "status": "SECURPASS_PENDING"}`. 422 `INVALID_POSITIONS` (refused
+`{"processId", "status": "SECURPASS_PENDING"}`, also when the bank knew the device and signed in
+without an approval. 422 `INVALID_POSITIONS` (refused
 before any click, and the pending login is dropped); 409 `KEYPAD_CHANGED` when
 the pad changed before a click, or on a second call for the same process;
 408 `KEYPAD_EXPIRED` (over `KEYPAD_TTL_SECONDS = 90` after `/initiate`);
@@ -367,9 +370,10 @@ Rules:
 - Navigation is allow-listed: any request outside `https://*.caisse-epargne.fr`
   and the two exact BPCE home-loan hosts (`replay.is_allowed_url`) is aborted at
   the browser (`context.route`).
-- The returned state keeps only cookies on `caisse-epargne.fr`, and the
-  authorize query of the first `/api/oauth/v2/authorize` request made from the
-  client space (without `code_challenge`, `code_challenge_method`, `nonce`),
+- The returned state keeps only cookies on `caisse-epargne.fr`, `device` (the
+  lasting cookies and local storage of that domain), and the authorize query of
+  the first `/api/oauth/v2/authorize` request made from the client space
+  (without `code_challenge`, `code_challenge_method`, `nonce`),
   validated with `replay.parse_session_state` before it is returned.
 - Capacity: at most 2 browsers at once (pending ones included); a sweeper closes
   expired pending logins; shutdown closes everything. A login waiting for a pad

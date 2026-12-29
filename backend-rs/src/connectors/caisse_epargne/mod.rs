@@ -81,9 +81,10 @@ async fn initiate_auth(
         encrypted_credentials: Some(bpce::encrypt_customer_id(state, identifier)?),
         region: None,
     };
+    let body = json!({ "customerId": identifier });
+    let body = bpce::with_known_device(state, &BANK, member_id, body).await?;
     let call = async {
-        let result =
-            bpce::sidecar_initiate(state, &BANK, &json!({ "customerId": identifier })).await;
+        let result = bpce::sidecar_initiate(state, &BANK, &body).await;
         if let (Err(e), Some(stored)) = (&result, &stored)
             && bpce::rejects_identifier(&BANK, e)
         {

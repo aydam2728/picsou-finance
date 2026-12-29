@@ -37,7 +37,7 @@ Login (`/initiate`, `/keypad`, `/complete`): 400 INVALID_REQUEST (an unknown reg
   failure returns HTTP 200 with only sessionState and collectionError.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from bpce import login, replay
@@ -201,6 +201,9 @@ class InitiateRequest(BaseModel):
 
     customerId: str = Field(min_length=1, max_length=200)
     region: Literal[REGION_CODES]  # type: ignore[valid-type]
+    # What the last login left in the browser (the `device` of its session state), so the bank
+    # recognises it. Unreadable or stale parts are ignored, never an error.
+    device: dict[str, Any] | None = None
 
 
 class KeypadRequest(BaseModel):
@@ -227,7 +230,7 @@ async def initiate(req: InitiateRequest) -> dict:
     # One attempt: no retry here or anywhere. Only the identifier and the
     # establishment go in; the pad images come back for the user to click himself.
     try:
-        return await login.initiate(SITE, req.customerId, region=req.region)
+        return await login.initiate(SITE, req.customerId, region=req.region, known_device=req.device)
     except login.LoginError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.code) from None
     except Exception:

@@ -65,13 +65,20 @@ class InitiateContractTest(unittest.TestCase):
                 response = self.post({"customerId": CUSTOMER_ID, "region": code})
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), OK_INITIATE)
-                fake.assert_awaited_once_with(main.SITE, CUSTOMER_ID, region=code)
+                fake.assert_awaited_once_with(main.SITE, CUSTOMER_ID, region=code, known_device=None)
+
+    def test_a_kept_device_is_handed_to_the_login(self):
+        kept = {"cookies": [], "origins": []}
+        with patch.object(login, "initiate", AsyncMock(return_value=OK_INITIATE)) as fake:
+            response = self.post({"customerId": CUSTOMER_ID, "region": "RIVES_DE_PARIS", "device": kept})
+        self.assertEqual(response.status_code, 200)
+        fake.assert_awaited_once_with(main.SITE, CUSTOMER_ID, region="RIVES_DE_PARIS", known_device=kept)
 
     def test_a_letter_and_digits_identifier_reaches_the_login_unchanged(self):
         with patch.object(login, "initiate", AsyncMock(return_value=OK_INITIATE)) as fake:
             response = self.post({"customerId": "A1234567", "region": "RIVES_DE_PARIS"})
         self.assertEqual(response.status_code, 200)
-        fake.assert_awaited_once_with(main.SITE, "A1234567", region="RIVES_DE_PARIS")
+        fake.assert_awaited_once_with(main.SITE, "A1234567", region="RIVES_DE_PARIS", known_device=None)
 
     def test_an_invalid_body_is_400_invalid_request_and_never_reaches_the_login(self):
         bodies = {

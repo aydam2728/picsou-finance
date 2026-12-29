@@ -7,6 +7,7 @@ network, no real credential or bank data: every value below is synthetic.
 """
 
 import json
+import time
 import unittest
 from dataclasses import replace
 from unittest.mock import patch
@@ -96,6 +97,29 @@ class BanquePopulaireLoginTest(unittest.IsolatedAsyncioTestCase):
 
     def clicks(self):
         return [e for e in self.world.events if e.startswith(("click", "key:"))]
+
+
+class KeptDeviceTest(BanquePopulaireLoginTest):
+    DEVICE = {"cookies": [{"name": "device", "value": "v", "domain": ".banquepopulaire.fr", "path": "/",
+                           "expires": time.time() + 365 * 24 * 3600}]}
+
+    async def test_the_establishment_is_picked_from_the_kept_device_too(self):
+        await login.initiate(main.SITE, CUSTOMER_ID, region=REGION, known_device=self.DEVICE)
+        self.assertEqual(["storage_state" in k for k in self.world.context_kwargs], [True])
+        self.assertEqual(self.world.region_option_clicks, [LABEL])
+
+    async def test_a_page_that_remembers_the_establishment_is_opened_again_from_an_empty_browser(self):
+        # The identifier field alone is not the first page of this site.
+        class Remembering(World):
+            region_triggers = property(
+                lambda world: 0 if "storage_state" in world.context_kwargs[-1] else 1, lambda world, _: None
+            )
+
+        self.world.__class__ = Remembering
+        with patch.object(login, "KNOWN_DEVICE_OPEN_SECONDS", 0.05):
+            await login.initiate(main.SITE, CUSTOMER_ID, region=REGION, known_device=self.DEVICE)
+        self.assertEqual(["storage_state" in k for k in self.world.context_kwargs], [True, False])
+        self.assertEqual(self.world.region_option_clicks, [LABEL])
 
 
 class RegionPickerTest(BanquePopulaireLoginTest):

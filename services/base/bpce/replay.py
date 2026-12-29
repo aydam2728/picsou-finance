@@ -140,6 +140,8 @@ def _require_allowed(site: Site, url: Any) -> str:
 class SessionState:
     cookies: list[dict[str, str]] = field(repr=False)
     authorize_params: dict[str, str] = field(repr=False)
+    # What the bank knows this browser by (see `device`): kept as is, never sent by a replay.
+    device: dict[str, Any] | None = field(default=None, repr=False)
 
 
 def parse_session_state(raw: Any) -> SessionState:
@@ -190,7 +192,12 @@ def parse_session_state(raw: Any) -> SessionState:
         if not params.get(required):
             raise InvalidSessionState("Authorize parameters are incomplete")
 
-    return SessionState(cookies=clean_cookies, authorize_params=dict(params))
+    device = decoded.get("device")
+    return SessionState(
+        cookies=clean_cookies,
+        authorize_params=dict(params),
+        device=device if isinstance(device, dict) else None,
+    )
 
 
 # --- HTTP client and cookies ---------------------------------------------------
@@ -327,7 +334,10 @@ def _renewed_state(site: Site, state: SessionState, client: httpx.AsyncClient) -
         cookies.append({**old, "value": fresh.value})
     if cookies == state.cookies:
         return None
-    raw = json.dumps({"cookies": cookies, "authorizeParams": state.authorize_params})
+    renewed: dict[str, Any] = {"cookies": cookies, "authorizeParams": state.authorize_params}
+    if state.device is not None:
+        renewed["device"] = state.device
+    raw = json.dumps(renewed)
     return raw if len(raw) <= 200_000 else None
 
 

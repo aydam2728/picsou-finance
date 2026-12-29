@@ -68,7 +68,14 @@ class InitiateContractTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), OK_INITIATE)
-        fake.assert_awaited_once_with(main.SITE, CUSTOMER_ID)
+        fake.assert_awaited_once_with(main.SITE, CUSTOMER_ID, known_device=None)
+
+    def test_a_kept_device_is_handed_to_the_login(self):
+        kept = {"cookies": [], "origins": []}
+        with patch.object(login, "initiate", AsyncMock(return_value=OK_INITIATE)) as fake:
+            response = self.post("/initiate", {"customerId": CUSTOMER_ID, "device": kept})
+        self.assertEqual(response.status_code, 200)
+        fake.assert_awaited_once_with(main.SITE, CUSTOMER_ID, known_device=kept)
 
     def test_keypad_success_shape(self):
         with patch.object(login, "keypad", AsyncMock(return_value=OK_KEYPAD)) as fake:

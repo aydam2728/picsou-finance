@@ -32,6 +32,7 @@ COPY euro_information/__init__.py euro_information/client.py euro_information/fo
 # Same for bpce: bpce/testing.py is the fake browser of the sidecar tests.
 COPY bpce/__init__.py bpce/site.py bpce/keypad_table.py bpce/replay.py bpce/login.py bpce/shape.py \
      bpce/accounts.py bpce/accounts_parser.py bpce/per_parser.py bpce/per_client.py bpce/fetcher.py \
+     bpce/device.py \
      /opt/sidecar-base/lib/bpce/
 RUN echo /opt/sidecar-base/lib > "$(python -c 'import site; print(site.getsitepackages()[0])')/picsou-sidecar.pth" \
     && python -c "import picsou_sidecar"

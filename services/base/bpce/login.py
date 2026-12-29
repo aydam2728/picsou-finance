@@ -14,8 +14,11 @@ The password never exists outside the user's browser: only key positions travel.
 
 Rules (see the README):
   * every credential, position, image and cookie stays out of logs, errors and
-    traces; the cookie jar of a finished login is the only thing returned;
+    traces; a finished login returns the bank's cookies, its authorize query and `device`,
+    nothing else;
   * one attempt, no retry on any path: a wrong password costs a bank attempt;
+  * a login starts from what the last one left in the browser (`device`), so the bank can
+    recognise it; the bank alone decides whether to ask for the approval;
   * the pad is pinned: the 10 digests are re-read and compared before EVERY click,
     and any difference stops the typing at once (`KEYPAD_CHANGED`);
   * Sécur'Pass is human only: `complete` waits and never clicks anything;
@@ -39,7 +42,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
-from . import keypad_table, replay
+from . import device, keypad_table, replay
 from .site import Site
 
 log = logging.getLogger("bpce.login")
@@ -97,6 +100,10 @@ COMPLETE_WAIT_SECONDS = 150  # the human part only
 COMPLETE_DEADLINE_SECONDS = 160
 STEP_TIMEOUT_SECONDS = 30
 AUTHORIZE_WAIT_SECONDS = 15
+# The first page with a kept device, opening included: past it, the login starts from an empty
+# browser, with enough of INITIATE_DEADLINE_SECONDS left.
+KNOWN_DEVICE_OPEN_SECONDS = 25
+DEVICE_READ_SECONDS = 3  # reading what a finished login left in the browser
 POLL_INTERVAL_SECONDS = 0.25
 RESOURCE_CLOSE_TIMEOUT_SECONDS = 5
 
@@ -133,6 +140,7 @@ class _Session:
     shutdown_requested: bool = False
     stage: str = "launch"
     blocked_requests: int = 0
+    known_device: bool = False
 
 
 _pending: dict[str, _Session] = {}
@@ -471,8 +479,13 @@ def _watch_authorize(session: _Session, page: Any) -> None:
 # --- /initiate -----------------------------------------------------------------
 
 
-async def initiate(site: Site, customer_id: str, *, region: str | None = None) -> dict[str, Any]:
-    """`region` is one of `site.regions`' codes on a site with a picker, else None."""
+async def initiate(
+    site: Site, customer_id: str, *, region: str | None = None, known_device: Any = None
+) -> dict[str, Any]:
+    """`region` is one of `site.regions`' codes on a site with a picker, else None.
+
+    `known_device` is the `device` of the last session state, when there is one.
+    """
     # A region the site does not list (or one for a site without a picker) is a
     # caller bug: refused before anything else, like an invalid body.
     region_label = site.region_label(region)
@@ -482,6 +495,7 @@ async def initiate(site: Site, customer_id: str, *, region: str | None = None) -
     if not _is_identifier(site, customer_id):
         raise LoginError(401, "INVALID_CREDENTIALS")
 
+    kept = device.clean(site, known_device)
     await cleanup_expired()
     _acquire_slot()
     session = _Session(created_at=time.monotonic(), site=site)
@@ -493,17 +507,14 @@ async def initiate(site: Site, customer_id: str, *, region: str | None = None) -
             session.browser = await session.playwright.chromium.launch(
                 headless=True, args=LAUNCH_ARGS
             )
-            # No service worker (it could answer requests behind the route guard).
-            session.context = await session.browser.new_context(
-                locale="fr-FR", service_workers="block"
-            )
-            await session.context.route("**/*", _route_guard(site, session))
-            await session.context.route_web_socket("**/*", _websocket_guard(site, session))
-            session.page = await session.context.new_page()
-            _watch_authorize(session, session.page)
-
             session.stage = "open"
-            await _open_identifier_page(site, session.page)
+            first_field = IDENTIFIER_INPUT if region_label is None else REGION_TRIGGER
+            session.known_device = kept is not None and await _open_with_device(
+                session, kept, first_field
+            )
+            if not session.known_device:
+                await _open_browser_page(session, None)
+                await _open_identifier_page(site, session.page)
             if region_label is not None:
                 await _select_region(site, session.page, region_label, session=session)
             await _submit_identifier(session.page, customer_id, session=session)
@@ -525,6 +536,43 @@ async def initiate(site: Site, customer_id: str, *, region: str | None = None) -
         if not isinstance(exc, Exception):
             raise  # cancellation: the slot and the browser are already released
         raise _to_login_error(exc, snapshot=snapshot) from None
+
+
+async def _open_browser_page(session: _Session, kept: dict[str, Any] | None) -> None:
+    options = {} if kept is None else {"storage_state": kept}
+    # No service worker (it could answer requests behind the route guard).
+    session.context = await session.browser.new_context(
+        locale="fr-FR", service_workers="block", **options
+    )
+    await session.context.route("**/*", _route_guard(session.site, session))
+    await session.context.route_web_socket("**/*", _websocket_guard(session.site, session))
+    session.page = await session.context.new_page()
+    _watch_authorize(session, session.page)
+
+
+async def _open_with_device(session: _Session, kept: dict[str, Any], first_field: str) -> bool:
+    """Opens the login page from a kept device. False when it does not lead to `first_field`.
+
+    Nothing is typed yet, so a device the browser refuses, a page that does not open or one this
+    module does not know (a remembered customer, say) only costs a second opening.
+    """
+    try:
+        async with asyncio.timeout(KNOWN_DEVICE_OPEN_SECONDS):
+            await _open_browser_page(session, kept)
+            await _open_identifier_page(session.site, session.page)
+            while not await _visible(session.page, first_field):
+                await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            return True
+    except (PlaywrightError, LoginError, TimeoutError) as exc:
+        log.warning("The kept device does not open the login page (%s): starting from a new one", type(exc).__name__)
+    context, session.context, session.page = session.context, None, None
+    session.authorize_requests.clear()
+    if context is not None:
+        try:
+            await asyncio.wait_for(context.close(), timeout=RESOURCE_CLOSE_TIMEOUT_SECONDS)
+        except (PlaywrightError, TimeoutError) as exc:
+            log.warning("Browser resource cleanup failed (%s)", type(exc).__name__)
+    return False
 
 
 async def _open_identifier_page(site: Site, page: Any) -> None:
@@ -740,12 +788,15 @@ async def _click_valider(page: Any) -> None:
     await page.click(SUBMIT_BUTTON, timeout=STEP_TIMEOUT_SECONDS * 1000)
 
 
-async def _expect_securpass(page: Any) -> None:
+async def _asks_for_approval(site: Site, page: Any) -> bool:
+    """True on the Sécur'Pass page; False when the bank knows the device and signs in at once."""
     deadline = time.monotonic() + STEP_TIMEOUT_SECONDS
     while True:
         url = page.url
+        if _on_client_space(site, url):
+            return False
         if SECURPASS_URL_MARKER in url or await _visible(page, SECURPASS_SELECTOR):
-            return
+            return True
         if await _visible(page, ERROR_SELECTOR):
             raise LoginError(401, "INVALID_CREDENTIALS")
         if time.monotonic() >= deadline:
@@ -795,7 +846,9 @@ async def keypad(process_id: str, positions: object) -> dict[str, Any]:
             session.stage = "keypad_submit"
             await _click_valider(session.page)
             session.stage = "securpass_wait"
-            await _expect_securpass(session.page)
+            approval = await _asks_for_approval(session.site, session.page)
+        log.info("Login: known device=%s, approval asked=%s", session.known_device, approval)
+        # Without an approval, /complete finds the client space open and answers at once.
         # The human wait starts now, not at /initiate: a fresh TTL for /complete.
         session.created_at = time.monotonic()
         _keypad_inflight.pop(process_id, None)
@@ -921,12 +974,27 @@ async def _collect_session_state(session: _Session, deadline_at: float) -> str:
         for cookie in await session.context.cookies()
         if _is_site_domain(session.site, cookie.get("domain", ""))
     ]
-    state = json.dumps({"cookies": cookies, "authorizeParams": params})
+    state = json.dumps(
+        {"cookies": cookies, "authorizeParams": params, **await _device_left(session, deadline_at)}
+    )
     try:
         replay.parse_session_state(state)
     except replay.InvalidSessionState:
         raise LoginError(502, "UPSTREAM_FORMAT_CHANGED", cause="invalid_session_state") from None
     return state
+
+
+async def _device_left(session: _Session, deadline_at: float) -> dict[str, Any]:
+    """`{"device": ...}`, or nothing. Never a condition of the login: the next one is then new."""
+    # A second is kept to answer: the login's own deadline must not fire with this one.
+    left = max(0.0, min(DEVICE_READ_SECONDS, deadline_at - time.monotonic() - 1))
+    try:
+        async with asyncio.timeout(left):
+            kept = device.clean(session.site, await session.context.storage_state())
+    except (PlaywrightError, TimeoutError) as exc:
+        log.warning("Browser storage unreadable (%s)", type(exc).__name__)
+        kept = None
+    return {} if kept is None else {"device": kept}
 
 
 def _is_site_domain(site: Site, domain: str) -> bool:

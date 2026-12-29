@@ -411,6 +411,43 @@ async fn an_empty_identifier_reuses_the_remembered_one() {
 }
 
 #[tokio::test]
+async fn the_next_login_starts_from_the_device_the_last_one_left() {
+    let sidecar = MockServer::start().await;
+    let (app, client, member_id) = app(&sidecar).await;
+    mount_initiate(&sidecar, keypad(10)).await;
+    let sent = async || {
+        let answer = initiate(&client, "12345678").await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let requests = sidecar.received_requests().await.unwrap_or_default();
+        serde_json::from_slice::<Value>(&requests.last().expect("a request").body).unwrap()
+    };
+    // A session that knows no device: nothing is sent. (Three logins at most in 15 minutes.)
+    let id = store_session(&app, BANK, member_id, r#"{"cookies":[],"device":"text"}"#).await;
+    assert_eq!(sent().await, json!({ "customerId": "12345678" }));
+
+    // The bank session is over: what it knows the device by is not.
+    let device = json!({ "cookies": [{ "name": "device", "value": "secret" }], "origins": [] });
+    let state = json!({ "cookies": [], "device": device }).to_string();
+    picsou::db::query(
+        "UPDATE sidecar_session SET session_state = $2, is_active = false WHERE id = $1",
+    )
+    .bind(id)
+    .bind(app.state.crypto.encrypt(&state).unwrap())
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        sent().await,
+        json!({ "customerId": "12345678", "device": device })
+    );
+
+    // Disconnecting forgets it, with everything else.
+    let gone = client.delete(&format!("{BASE}/session")).send().await;
+    assert!(gone.status.is_success(), "{}", gone.text());
+    assert_eq!(sent().await, json!({ "customerId": "12345678" }));
+}
+
+#[tokio::test]
 async fn a_remembered_identifier_the_bank_rejects_is_forgotten_and_a_transient_failure_keeps_it() {
     let sidecar = MockServer::start().await;
     fail(&sidecar, "/initiate", 503, json!({})).await;

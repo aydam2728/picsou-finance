@@ -9,7 +9,9 @@ use wiremock::matchers::{body_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::caisse_epargne::{account, keypad, mount_keypad_and_complete, positions, tx};
-use super::support::{admin, answer, app_with_sidecar, d, session_of, settle};
+use super::support::{
+    admin, answer, app_with_sidecar, d, member, session_of, settle, store_session,
+};
 
 const URL: &str = "BANQUE_POPULAIRE_AUTH_URL";
 const BANK: SidecarBank = SidecarBank::BanquePopulaire;
@@ -188,4 +190,29 @@ async fn daily_sync_reuses_the_approved_regional_session_until_expiry() {
 #[tokio::test]
 async fn approved_cookie_changes_survive_a_failed_import() {
     super::caisse_epargne::check_bpce_renewal(URL, BANK, ".banquepopulaire.fr").await;
+}
+
+#[tokio::test]
+async fn a_login_sends_the_device_its_own_member_left_and_no_other() {
+    let sidecar = MockServer::start().await;
+    let app = app_with_sidecar(URL, &sidecar).await;
+    let (client, member_id) = admin(&app).await;
+    let (other, _) = member(&app, "bob").await;
+    let device = json!({ "cookies": [{ "name": "device", "value": "secret" }], "origins": [] });
+    let state = json!({ "cookies": [], "device": device }).to_string();
+    store_session(&app, BANK, member_id, &state).await;
+
+    let login = json!({ "customerId": "A1234567", "region": "RIVES_DE_PARIS" });
+    let mut with_device = login.clone();
+    with_device["device"] = device;
+    for (who, expected) in [(&client, with_device), (&other, login.clone())] {
+        sidecar.reset().await;
+        mount_initiate(&sidecar, expected).await;
+        let answer = who
+            .post(&format!("{BASE}/auth/initiate"))
+            .json(&login)
+            .send()
+            .await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+    }
 }
