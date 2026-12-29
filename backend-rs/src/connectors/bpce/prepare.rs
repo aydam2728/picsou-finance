@@ -28,6 +28,9 @@ const DEBT_AMOUNT_BOUND: &str = "999999999999.999999995";
 pub struct AccountsSnapshot {
     accounts: Option<Vec<AccountData>>,
     unsupported: Option<Vec<Unsupported>>,
+    /// The bank put the customer's operations service to sleep: balances only, and other ids.
+    #[serde(default, deserialize_with = "null_as_false")]
+    dormant: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -42,6 +45,8 @@ struct Unsupported {
 #[serde(rename_all = "camelCase", default)]
 struct AccountData {
     external_id: Option<String>,
+    /// The id the same account has while the operations service sleeps.
+    dormant_id: Option<String>,
     kind: Option<String>,
     name: Option<String>,
     balance: Option<Decimal>,
@@ -114,12 +119,15 @@ fn scalar_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Stri
 }
 
 pub struct PreparedSnapshot {
+    pub dormant: bool,
     pub accounts: Vec<PreparedAccount>,
     pub unsupported: Vec<UnsupportedContract>,
 }
 
 pub struct PreparedAccount {
     pub external_id: String,
+    /// Where a previous sync may have stored it (see [`AccountData::dormant_id`]).
+    pub dormant_id: Option<String>,
     pub name: String,
     pub account_type: AccountType,
     pub balance: Decimal,
@@ -223,8 +231,12 @@ pub async fn snapshot(
             )?),
             _ => None,
         };
+        // Only a hint to find the row again: an unusable one is ignored, never a refused import.
+        let dormant_id = clean(account.dormant_id.as_deref())
+            .and_then(|id| prefixed(bank, Some(&id), "an invalid account identifier").ok());
         accounts.push(PreparedAccount {
             external_id,
+            dormant_id,
             name: limit(
                 account.name.as_deref(),
                 100,
@@ -263,6 +275,7 @@ pub async fn snapshot(
         ));
     }
     Ok(PreparedSnapshot {
+        dormant: fetched.dormant,
         accounts,
         unsupported,
     })

@@ -39,7 +39,8 @@ the wrong type answers `400 {"detail": "INVALID_REQUEST"}` without echoing it.
 refuses (checked 2026-12-22), so the UI does not offer it.
 
 `POST /keypad`, `POST /complete`, `POST /token-check` and `POST /accounts` are
-unchanged. The container listens on port 8001.
+unchanged; `/accounts` may add `dormant: true`, and `dormantId` on an account (see the feature
+note). The container listens on port 8001.
 
 ## Site
 

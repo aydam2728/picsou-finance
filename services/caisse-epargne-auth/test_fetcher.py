@@ -157,7 +157,8 @@ class HappyPathTest(unittest.IsolatedAsyncioTestCase):
             "loan",
         }
         for account in result["accounts"]:
-            self.assertEqual(set(account), keys)
+            # The id of the same account while the bank's operations service sleeps; a card has none.
+            self.assertEqual(set(account), keys if account["kind"] == "CARD" else keys | {"dormantId"})
             self.assertIs(account["snapshotComplete"], True)
             self.assertEqual(account["currency"], "EUR")
 

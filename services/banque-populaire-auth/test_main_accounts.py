@@ -143,6 +143,7 @@ class FakeBank(PerFakeBank):
         self.failing_transactions: set[str] = set()
         self.empty_transactions: set[str] = set()
         self.synthesis = SYNTHESIS
+        self.synthesis_http = 200
         # Client ids whose authorize answer leads to a refused AuthnRequest (401).
         self.refused_clients: set[str] = set()
         self.loan_detail = copy.deepcopy(PERSONAL_DETAIL)
@@ -198,7 +199,7 @@ class FakeBank(PerFakeBank):
         if host == DATA_HOST and authorization != f"Bearer {ACCESS_TOKEN}":
             return httpx.Response(401)
         if (host, path) == (DATA_HOST, fetcher.SYNTHESIS_PATH):
-            return httpx.Response(200, json=self.synthesis)
+            return httpx.Response(self.synthesis_http, json=self.synthesis)
         if (host, path) == (DATA_HOST, fetcher.TRANSACTIONS_PATH):
             account = request.url.params["accountIds"]
             if account in self.failing_transactions:
@@ -228,7 +229,7 @@ class FakeBank(PerFakeBank):
         ]
 
 
-class AccountsTest(unittest.TestCase):
+class AccountsCase(unittest.TestCase):
     def setUp(self):
         for p in (
             patch.dict(os.environ, {"APP_SIDECAR_API_KEY": TEST_KEY}),
@@ -242,6 +243,16 @@ class AccountsTest(unittest.TestCase):
         with patch.object(main, "_TRANSPORT", self.bank.transport()), TestClient(main.app) as client:
             return client.post(path, json={"sessionState": SESSION_STATE}, headers=HEADERS)
 
+    def _with_synthesis(self, replace):
+        """Serve a copy of the synthesis in which `replace(item)` has edited each entry in place."""
+        items = []
+        for item in copy.deepcopy(SYNTHESIS["items"]):
+            replace(item)
+            items.append(item)
+        self.bank.synthesis = {"items": items}
+
+
+class AccountsTest(AccountsCase):
     def test_verified_cookie_survives_an_outage_and_is_reused_after_restart(self):
         handle = self.bank.handle
 
@@ -578,14 +589,6 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(len(by_id), 12)
         self.assertTrue(any("loan detail unavailable: product=PERSONAL code=UPSTREAM_UNAVAILABLE" in line for line in logs.output))
 
-    def _with_synthesis(self, replace):
-        """Serve a copy of the synthesis in which `replace(item)` has edited each entry in place."""
-        items = []
-        for item in copy.deepcopy(SYNTHESIS["items"]):
-            replace(item)
-            items.append(item)
-        self.bank.synthesis = {"items": items}
-
     def test_an_unreadable_loan_entry_is_demoted_to_unsupported_and_never_fails_sync(self):
         def no_identification(item):
             if item["identity"]["productFamilyPFM"]["code"] == "6" and item["identity"]["subProductFamilyPFM"]["code"] == "12":
@@ -818,6 +821,61 @@ class AccountsTest(unittest.TestCase):
                 response = self.post("/token-check")
                 self.assertEqual((response.status_code, response.json()), (502, {"detail": "UPSTREAM_ERROR"}))
                 self.assertEqual({r.url.host for r in self.bank.requests}, {AS_HOST})
+
+
+class SleepingCustomerTest(AccountsCase):
+    """After months without a visit the bank stops the operations service of a customer: the
+    synthesis answers 206, with every balance and a null `contractPfmId` on every contract."""
+
+    def fall_asleep(self):
+        self._with_synthesis(lambda item: item["identification"].update(contractPfmId=None))
+        self.bank.synthesis["messageResponse"] = {"messages": [{"code": "contract.pfmDesynchronized"}]}
+        self.bank.synthesis_http = 206
+
+    def test_every_account_is_imported_with_its_balance_and_no_operation(self):
+        awake = self.post("/accounts").json()
+        self.assertNotIn("dormant", awake)
+        self.fall_asleep()
+        self.bank.requests.clear()
+        body = self.post("/accounts").json()
+
+        self.assertIs(body["dormant"], True)
+        self.assertEqual(
+            [(a.get("dormantId") or a["externalId"], a["kind"], a["balance"]) for a in awake["accounts"]],
+            [(a["externalId"], a["kind"], a["balance"]) for a in body["accounts"]],
+        )
+        self.assertIn(("contract:0000001001", "CURRENT_ACCOUNT"), [(a["externalId"], a["kind"]) for a in body["accounts"]])
+        self.assertTrue(all(a["transactions"] == [] and "dormantId" not in a for a in body["accounts"]))
+        self.assertEqual((body["unsupported"], body["unavailable"]), (awake["unsupported"], []))
+        self.assertFalse(any(r.url.path == fetcher.TRANSACTIONS_PATH for r in self.bank.requests))
+
+    def test_any_other_partial_answer_is_refused(self):
+        asleep = {"code": "contract.pfmDesynchronized"}
+        for messages in ([], None, [asleep, {"code": "contract.unavailable"}], [{"code": "contract.unavailable"}]):
+            with self.subTest(messages=messages):
+                self.fall_asleep()
+                self.bank.synthesis["messageResponse"] = {"messages": messages}
+                response = self.post("/accounts")
+                self.assertEqual((response.status_code, response.json()), (502, {"detail": "UPSTREAM_UNAVAILABLE"}))
+
+    def test_one_contract_with_its_number_means_the_operations_are_there(self):
+        self.fall_asleep()
+        first = self.bank.synthesis["items"][0]["identification"]
+        first["contractPfmId"] = 1001
+        self.assertEqual(self.post("/accounts").json(), {"detail": "UPSTREAM_UNAVAILABLE"})
+
+        self._with_synthesis(lambda item: None)
+        self.bank.synthesis["messageResponse"] = {"messages": [{"code": "contract.pfmDesynchronized"}]}
+        self.bank.synthesis_http = 200
+        body = self.post("/accounts").json()
+        self.assertNotIn("dormant", body)
+        self.assertTrue(body["accounts"][0]["transactions"])
+
+    def test_missing_ids_without_the_message_are_still_a_format_change(self):
+        self.fall_asleep()
+        self.bank.synthesis_http = 200
+        del self.bank.synthesis["messageResponse"]
+        self.assertEqual(self.post("/accounts").json(), {"detail": "UPSTREAM_FORMAT_CHANGED"})
 
 
 class SiteTest(unittest.TestCase):

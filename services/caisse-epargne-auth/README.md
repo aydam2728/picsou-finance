@@ -66,7 +66,7 @@ Supported products, from `productFamilyPFM.code` / `subProductFamilyPFM.code`
 
 | Family / sub | `kind` | `externalId` |
 | --- | --- | --- |
-| `1` | `CURRENT_ACCOUNT` | `contractPfmId`; with an explicit null `contractPfmId`, listed in `unsupported` (keyed by `contract:<contractId.id>`) |
+| `1` | `CURRENT_ACCOUNT` | `contractPfmId`; with an explicit null `contractPfmId`, listed in `unsupported` (keyed by `contract:<contractId.id>`), except while the operations sleep (`dormant`) |
 | `3` / `01` (or label `LIVRET A` without a sub code) | `LIVRET_A` | `contractPfmId` |
 | `3` / `28` | `LDDS` | `contractPfmId` |
 | `3` / `04` | `PEL` (observed live 2026-11-06) | `contractPfmId`; without one, listed in `unsupported` |
@@ -200,6 +200,11 @@ outstanding, the sum of operations with a future `dueDate`, so <= 0):
  "unsupported": [{"externalId": "1003", "familyCode": "7", "subFamilyCode": "01|null"}],
  "unavailable": [{"externalId": "1002", "kind": "LIVRET_A", "code": "UPSTREAM_UNAVAILABLE"}]}
 ```
+
+When the bank put the customer's operations to sleep, the body also has `"dormant": true`: the
+accounts come under `contract:<contractId.id>`, current account included, without transactions or
+cards. Otherwise an account read with transactions carries that id as `dormantId`, so the backend
+finds the row again. See [banque-populaire.md](../../docs/features/banque-populaire.md).
 
 `loan` is null except on a LOAN account whose detail was read:
 

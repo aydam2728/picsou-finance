@@ -106,7 +106,7 @@ class UpstreamFormatChanged(FetchError):
 
 
 async def _get_json(
-    client: httpx.AsyncClient, url: str, params: dict, *, bearer: Optional[str] = None
+    client: httpx.AsyncClient, url: str, params: dict, *, bearer: Optional[str] = None, accepted: tuple = (200,)
 ) -> Any:
     """GET and decode a JSON body capped at `replay.MAX_RESPONSE_BYTES`.
 
@@ -132,12 +132,20 @@ async def _get_json(
         raise UpstreamUnavailable("Upstream request failed", cause=type(exc).__name__) from None
     if status == 401:
         raise TokenRefused("Token no longer accepted")
-    if status != 200:
+    if status not in accepted:
         raise UpstreamUnavailable("Upstream answered an unexpected status", cause=f"status-{status}")
     try:
-        return json.loads(body)
+        answer = json.loads(body)
     except ValueError:
         raise UpstreamFormatChanged("Upstream answered a non-JSON body") from None
+    if status == 206 and not accounts_parser.dormant(answer):
+        raise UpstreamUnavailable("Upstream answered in part", cause="status-206")
+    return answer
+
+
+async def _get_synthesis(client: httpx.AsyncClient, base_url: str) -> Any:
+    """The contracts and their balances. A 206 is accepted for one reason only (`accounts_parser.dormant`)."""
+    return await _get_json(client, base_url + SYNTHESIS_PATH, dict(SYNTHESIS_QUERY), accepted=(200, 206))
 
 
 def _next_page_token(page: Any) -> Optional[str]:
@@ -337,6 +345,8 @@ def _serialise_account(
         "snapshotComplete": True,
         "loan": _serialise_loan(loan) if kind == "LOAN" else None,
     }
+    if account.get("dormantId"):
+        result["dormantId"] = account["dormantId"]
     if per is not None and kind in accounts_parser.INSURER_KINDS:
         # The insurer valuation can be newer than the bank's synthesis total.
         result["balance"] = _dec(per["balance"])
@@ -568,7 +578,10 @@ async def fetch_import(
     stage = "synthesis"  # which step failed, logged with the code
     try:
         client.headers["Authorization"] = f"Bearer {access_token}"
-        synthesis = await _get_json(client, base_url + SYNTHESIS_PATH, dict(SYNTHESIS_QUERY))
+        synthesis = await _get_synthesis(client, base_url)
+        asleep = accounts_parser.dormant(synthesis)
+        if asleep:
+            log.info("the bank put the operations of this customer to sleep: balances only")
         try:
             accounts, unsupported = accounts_parser._parse_synthesis(
                 copy.deepcopy(synthesis),
@@ -596,10 +609,10 @@ async def fetch_import(
             try:
                 if kind == "CARD":
                     pages = await _fetch_card_pages(client, base_url, external_id)
-                elif kind in accounts_parser.PFM_KINDS:
+                elif kind in accounts_parser.PFM_KINDS and not asleep:
                     pages = await _fetch_pages(client, base_url, external_id, since=since)
                 else:
-                    # PER and loan: no PFM transactions, so no call and no IBAN.
+                    # PER, loan, or a sleeping customer: no PFM transactions, so no call and no IBAN.
                     pages = []
                 transactions[external_id] = accounts_parser.build_account(
                     account, pages, today=today, provisional_kinds=site.provisional_kinds
@@ -707,6 +720,7 @@ async def fetch_import(
                 for u in unsupported
             ],
             "unavailable": unavailable_list,
+            **({"dormant": True} if asleep else {}),
         }
     except FetchError as exc:
         log.warning("accounts fetch failed: %s stage=%s cause=%s", exc.code, stage, exc.cause)

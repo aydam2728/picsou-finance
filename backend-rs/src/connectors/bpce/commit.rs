@@ -13,6 +13,7 @@ use super::per;
 use super::prepare::{PreparedAccount, PreparedSnapshot, PreparedTransaction};
 use crate::AppState;
 use crate::connectors::sidecar::JobResult;
+use crate::connectors::sidecar::template::error;
 use crate::error::AppError;
 use crate::ledger::accounts::{self, NewAccount};
 use crate::ledger::categorize;
@@ -22,6 +23,7 @@ use crate::ledger::model::{
     Account, AccountType, CardNature, Category, CategoryKind, NewTransaction, Transaction,
 };
 use crate::ledger::purchase_history;
+use crate::ledger::sidecar::SidecarErrorCode;
 use crate::ledger::snapshots;
 use crate::ledger::transactions;
 use crate::ledger::valuation::{self, SnapshotContext};
@@ -79,6 +81,40 @@ pub async fn write(
     write.leave_card_copies_out_of_budget(conn).await?;
     write.tag_card_settlements(conn).await?;
     write.tag_loan_rows(conn).await?;
+    Ok(())
+}
+
+/// While the operations service of a customer sleeps, the bank gives no operation number: a savings
+/// book already stored under one would come back as a second account. The sync then fails, as it
+/// did before a sleeping customer could be read, and nothing changes. An account the member deleted
+/// counts too: under another id it would come back.
+pub async fn refuse_renumbered_accounts(
+    state: &AppState,
+    bank: &Bank,
+    member_id: i64,
+) -> JobResult<()> {
+    let stored: Vec<String> = crate::db::query_scalar(
+        "SELECT external_account_id FROM account WHERE member_id = $1 \
+         AND external_account_id IS NOT NULL",
+    )
+    .bind(member_id)
+    .fetch_all(&state.db)
+    .await?;
+    let numbered = |id: &String| {
+        id.strip_prefix(bank.prefix)
+            .is_some_and(|raw| raw.bytes().next().is_some_and(|b| b.is_ascii_digit()))
+    };
+    if stored.iter().any(numbered) {
+        tracing::warn!(
+            "{} gives no operation number for now (member={member_id}): accounts left as they are",
+            bank.provider()
+        );
+        return Err(error(
+            SidecarErrorCode::UpstreamUnavailable,
+            format!("{} answered in part", bank.provider()),
+        )
+        .into());
+    }
     Ok(())
 }
 
@@ -149,6 +185,26 @@ fn tag(
 }
 
 impl Write<'_> {
+    /// The bank numbers the operations of an account again: it keeps its row, under its new id.
+    async fn wake_up(
+        &self,
+        conn: &mut DbHandle<'_>,
+        dormant_id: &str,
+        external_id: &str,
+    ) -> JobResult<()> {
+        crate::db::query(
+            "UPDATE account SET external_account_id = $1 \
+             WHERE member_id = $2 AND external_account_id = $3 AND NOT EXISTS ( \
+               SELECT 1 FROM account a WHERE a.member_id = $2 AND a.external_account_id = $1)",
+        )
+        .bind(external_id)
+        .bind(self.member_id)
+        .bind(dormant_id)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
+
     /// The account's upserted rows, or nothing when the user deleted it or keeps it by hand. The
     /// provider label is rewritten on every sync; a logo is set on a new account and only filled on
     /// one that has none.
@@ -160,6 +216,9 @@ impl Write<'_> {
         logo_url: Option<&str>,
     ) -> JobResult<()> {
         let member_id = self.member_id;
+        if let Some(dormant_id) = &data.dormant_id {
+            self.wake_up(conn, dormant_id, &data.external_id).await?;
+        }
         let existing =
             accounts::find_by_external_id_and_member(&mut *conn, &data.external_id, member_id)
                 .await?;
@@ -253,9 +312,13 @@ impl Write<'_> {
                 continue;
             };
             // A home loan has no debit IBAN: the user's own link, often the financed property,
-            // survives a resync.
+            // survives a resync. A sleeping customer's accounts come without theirs: an IBAN that
+            // is not found then says nothing, and the user's link survives too.
             let linked = match crate::ledger::sync_values::clean(loan.linked_iban.as_deref()) {
-                Some(iban) => Some(self.debited_account(conn, &iban).await?),
+                Some(iban) => match self.debited_account(conn, &iban).await? {
+                    None if self.snapshot.dormant => None,
+                    found => Some(found),
+                },
                 None => None,
             };
             let start = schedule_anchor(loan.first_due_date, loan.last_due_date);

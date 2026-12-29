@@ -29,7 +29,10 @@ Facts deliberately NOT guessed (the fixtures and findings do not settle them):
   is read. A family-1 current account with an explicit `contractPfmId: null`
   (observed live, #859) has no PFM feed either: it is listed in `unsupported`
   keyed by `contract:<contractId.id>` so every other account still imports,
-  while an absent `contractPfmId` key or a malformed non-null id still raises;
+  while an absent `contractPfmId` key or a malformed non-null id still raises.
+  When the bank put the customer's operations to sleep (`dormant`), every contract
+  has that null: all are keyed by `contract:<contractId.id>`, current account
+  included, and cards are left out;
 * what a `3/01` contract is beyond its `productLabel`: Banque Populaire files
   both its Livret A ("Livret A-Particuliers") and its Livret Jeune ("Livret
   Jeune") under `3/01` (observed live 2026-11-05). A label containing `JEUNE` is
@@ -89,11 +92,13 @@ LOAN_PRODUCTS = {("6", "12"): "PERSONAL", ("6", "13"): "HOME"}
 LIVRET_A_FAMILY = (FAMILY_SAVINGS_AVAILABLE, "01")
 _LEP_LABEL_RE = re.compile(r"\bLEP\b|\bEPARGNE POPULAIRE\b")
 _JEUNE_LABEL_RE = re.compile(r"\bJEUNES?\b")
-# Kinds with PFM transactions, keyed by `contractPfmId`. PER and loan contracts
+# Kinds with PFM transactions, keyed by `contractPfmId` (but see `dormant`). PER and loan contracts
 # carry a null `contractPfmId` and are keyed by `contract:<contractId.id>`.
 PFM_KINDS = frozenset(
     {"CURRENT_ACCOUNT", "SAVINGS", "LIVRET_A", "LIVRET_JEUNE", "LDDS", "PEL", "LEP"}
 )
+# What the synthesis says when the bank put those transactions to sleep (`dormant`).
+DORMANT_CODE = "contract.pfmDesynchronized"
 # Contracts read from the insurer's app rather than the bank's PFM feed: a PER and an
 # assurance vie (observed live 2026-11-06, Millevie Essentielle). Both are family `4`,
 # sub `05`, with a null `contractPfmId`; the product code inside `contractId.id`
@@ -279,8 +284,32 @@ def _contract_id(identification: dict, where: str) -> str:
     return CONTRACT_ID_PREFIX + stripped
 
 
-def _external_id(kind: Optional[str], identification: dict, where: str) -> str:
+def dormant(synthesis: Any) -> bool:
+    """Whether the bank put this customer's operations service (PFM) to sleep.
+
+    Observed live on 2026-12-28 on Banque Populaire: after months without a visit the synthesis
+    answers 206 with this one message, every balance, and a null `contractPfmId` on every contract.
+    Any other message is a partial answer, which must never pass for a whole one. One contract that
+    still has its number means the service answers: the customer is then read as an awake one.
+    """
+    items = synthesis.get("items") if isinstance(synthesis, dict) else None
+    for item in items if isinstance(items, list) else []:
+        identification = item.get("identification") if isinstance(item, dict) else None
+        if isinstance(identification, dict) and identification.get("contractPfmId") is not None:
+            return False
+    messages = synthesis.get("messageResponse") if isinstance(synthesis, dict) else None
+    messages = messages.get("messages") if isinstance(messages, dict) else None
+    return (
+        isinstance(messages, list)
+        and bool(messages)
+        and all(isinstance(m, dict) and m.get("code") == DORMANT_CODE for m in messages)
+    )
+
+
+def _external_id(kind: Optional[str], identification: dict, where: str, asleep: bool = False) -> str:
     pfm = identification.get("contractPfmId")
+    if asleep and kind in PFM_KINDS and "contractPfmId" in identification:
+        return _contract_id(identification, where)
     if kind in PFM_KINDS:
         return _pfm_id(pfm, INVALID_SYNTHESIS, f"{where}.contractPfmId")
     if pfm is not None:
@@ -317,7 +346,8 @@ def _check_balance_sign(kind: str, balance: Optional[dict], where: str) -> None:
 
 
 def _contract_account(
-    item: dict, where: str, skipped_families: frozenset = frozenset(), provisional_kinds: frozenset = PROVISIONAL_KINDS
+    item: dict, where: str, skipped_families: frozenset = frozenset(),
+    provisional_kinds: frozenset = PROVISIONAL_KINDS, asleep: bool = False,
 ) -> tuple:
     """`(account, None)` for a supported contract, `(None, unsupported)` otherwise."""
     identity = _object(item.get("identity"), INVALID_SYNTHESIS, f"{where}.identity")
@@ -339,19 +369,21 @@ def _contract_account(
         kind = _insurer_kind(identification)  # family 4/05 holds both products
     if (
         kind == "CURRENT_ACCOUNT"
+        and not asleep
         and "contractPfmId" in identification
         and identification["contractPfmId"] is None
     ):
         # Observed live (#859): a family-1 contract carrying an explicit null `contractPfmId`
         # has no PFM feed; list it as unsupported instead of failing every other account.
-        # An absent key or a malformed non-null id still raises INVALID_SYNTHESIS.
+        # An absent key or a malformed non-null id still raises INVALID_SYNTHESIS. While the
+        # operations service sleeps, every contract has that null: it then tells nothing.
         kind = None
     rejected = None
     if kind is None:
         external_id = _external_id(None, identification, where)
     else:
         try:
-            return _supported_contract(kind, identification, identity, where), None
+            return _supported_contract(kind, identification, identity, where, asleep), None
         except ParseError as exc:
             if kind not in provisional_kinds and not (undecided and unreadable):
                 raise
@@ -393,9 +425,11 @@ def _contract_account(
     return None, entry
 
 
-def _supported_contract(kind: str, identification: dict, identity: dict, where: str) -> dict:
+def _supported_contract(
+    kind: str, identification: dict, identity: dict, where: str, asleep: bool = False
+) -> dict:
     """The account dict of a contract whose kind is supported."""
-    external_id = _external_id(kind, identification, where)
+    external_id = _external_id(kind, identification, where, asleep)
     balance = _money(identity.get("balance"), f"{where}.balance", required=True)
     _check_balance_sign(kind, balance, where)
     filling = identity.get("fillingRatio")
@@ -488,6 +522,7 @@ def _parse_synthesis(
     if not isinstance(items, list):
         raise ParseError(INVALID_SYNTHESIS, "synthesis.items: expected a list")
 
+    asleep = dormant(root)
     accounts: list = []
     unsupported: list = []
     seen: set = set()
@@ -501,13 +536,19 @@ def _parse_synthesis(
     for i, item in enumerate(items):
         where = f"items[{i}]"
         _object(item, INVALID_SYNTHESIS, where)
-        contract, skipped = _contract_account(item, where, skipped_families, provisional_kinds)
+        contract, skipped = _contract_account(item, where, skipped_families, provisional_kinds, asleep)
         if contract is None:
             if skipped["externalId"] in seen:
                 raise ParseError(INVALID_SYNTHESIS, f"{where}: duplicate id")
             seen.add(skipped["externalId"])
             unsupported.append(skipped)
             continue  # its cards are skipped with it
+        if contract["kind"] in PFM_KINDS and not asleep:
+            # The id it is imported under while the operations service sleeps (`dormant`).
+            try:
+                contract["dormantId"] = _contract_id(item["identification"], where)
+            except ParseError:
+                pass
         add(contract, where)
         if contract["kind"] in provisional_kinds or contract["kind"] == "LEP":
             # A savings book or plan has no card: none is read, and its `augmentedCards`
@@ -522,8 +563,8 @@ def _parse_synthesis(
             cards = []  # observed live: a contract without card carries null
         if not isinstance(cards, list):
             raise ParseError(INVALID_SYNTHESIS, f"{where}.augmentedCards: expected a list")
-        if not import_cards:
-            continue
+        if not import_cards or asleep:
+            continue  # a card has no id of its own but its operations'
         for j, raw_card in enumerate(cards):
             card_where = f"{where}.augmentedCards[{j}]"
             card = _card_account(raw_card, contract, card_where)

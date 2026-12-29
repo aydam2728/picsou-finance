@@ -1,6 +1,6 @@
 # Feature: Banque Populaire sync
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-28
 > Status: sidecar, backend and frontend are in the codebase. Docker Compose (profile `banque-populaire`) and the Helm chart run the `banque-populaire-auth` sidecar. The user connects from the Sync page (Banque Populaire tab) or the add-account modal: they pick their regional bank, type their identifier, click their own digits on the bank's keypad, then approve in Sécur'Pass. Scheduled imports reuse the approved session while it remains valid. Full logins and syncs through Picsou ran against real Rives de Paris (2026-11-05) and Val de France (2026-11-08, 2026-11-28) accounts (see "Verification boundaries").
 
 ## Scheduled imports
@@ -63,7 +63,7 @@ Banque Populaire accounts look like the ones Enable Banking creates for the same
 
 | BPCE family / sub | Picsou type | Observed live |
 |---|---|---|
-| `1` current account | `CHECKING`, with transactions (a contract with an explicit `contractPfmId: null` is listed in `unsupported` instead of failing the synthesis) | yes ("Compte De Cheques", "Compte Individuel") |
+| `1` current account | `CHECKING`, with transactions (a contract with an explicit `contractPfmId: null` is listed in `unsupported` instead of failing the synthesis, unless the customer's operations sleep, see below) | yes ("Compte De Cheques", "Compte Individuel") |
 | card in `augmentedCards` | not imported (`Site.cards=False`): never an account, its operations never read, not listed in `unsupported` (a card is not a contract) | yes (Visa Premier, reported with `cardCreditIndicator=true`) |
 | `3/01` labelled Livret A | `LIVRET_A`, with transactions | yes ("Livret A-Particuliers", "Livret A") |
 | `3/01` labelled Livret Jeune | `LIVRET_JEUNE`, with transactions | yes ("Livret Jeune") |
@@ -116,6 +116,12 @@ The bank answers a wrong identifier or password with a modal titled "Identifiant
 - The shared sidecar code logs under the `bpce` logger name for both banks.
 - The 12 official names were written from the bank's own naming; whether each matches the Enable Banking catalog name exactly was not checked against the live catalog. A name the catalog spells differently simply gets no logo (the name tier ignores case only: accents, hyphens and spacing must match). `BanquePopulaireRegionTest` pins the names.
 - The provider label is shared with Enable Banking on purpose. A member who also has an Enable Banking connection to the same regional bank sees both sets of accounts under one label, and the Sync-all modal keeps a Banque Populaire row while any account carries one of these labels, even with no sidecar session.
+- **A customer whose operations sleep** (seen live 2026-12-28): after months without a visit the bank stops its operations service for that customer. The overview then answers 206 with the one message `contract.pfmDesynchronized`, every balance, and a null `contractPfmId` on every contract. The sync used to fail whole. It now imports the balances, under `contract:<contractId.id>` and without operations or cards. Any other 206 is refused. The code is shared, so Caisse d'Epargne behaves the same, though it was never seen there.
+  - Once the service is back the sidecar sends that id as `dormantId` beside the number, and the account keeps its row under its number.
+  - The other way round the number is not known: when an account was already stored under one, deleted ones included, the sync fails as before instead of importing it twice.
+  - A contract that has no operation number even when the service runs (a current account without an operations feed, #859, or a provisional savings product) cannot be told apart while asleep, so it is imported. Awake, it is listed in `unsupported` and keeps its last balance.
+  - A loan's debited account is looked up by IBAN, which comes with the operations. Asleep, a link that is not found leaves the stored one alone.
+  - **Upgrading.** Update the sidecar and the app together: an older app ignores `dormant` and could import a sleeping account beside the one it knows.
 
 ## Tests
 
@@ -130,5 +136,7 @@ Run live end to end on 2026-11-05 with a Rives de Paris account, through the dev
 Run live on 2026-11-08 with a Val de France account: imported a current account, a Livret A (`3/01`), a Livret Jeune (`3/01`), an LDDS (`3/28`), and revealed a Compte sur Livret (`3/02`) and a PEL (`3/04`), both carrying a `contractPfmId`, plus `4/05` (PER), `4/09` (term deposit) and `4/10` (cooperative shares) without a `contractPfmId`.
 
 Run live end to end on 2026-11-28 with a Val de France account: imported a Livret d'Epargne Populaire (`3/27`, "Livret Epargne Populaire", carrying a `contractPfmId`) as `LEP` with its balance and transactions.
+
+The sleeping customer's overview was read live on 2026-12-28 in the bank's own page, not yet through a Picsou sync. The return of the operations, and that `contractId.id` stays the same across it, were not observed.
 
 Not observed live: personal and home loans (`6/12`, `6/13`). Their OAuth clients are read from the bank's public web app configuration (2026-11-14) and not yet verified against a real account, hence the provisional containment above. Also not observed: a `3/01` contract labelled LEP, revolving-credit detail.

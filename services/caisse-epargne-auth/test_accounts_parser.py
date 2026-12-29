@@ -235,6 +235,23 @@ class ContractsTest(unittest.TestCase):
             unsupported,
         )
 
+    def test_a_sleeping_customer_keeps_the_current_account_and_leaves_its_cards_out(self):
+        # The bank stopped the operations service (`dormant`): the null id then tells nothing
+        # about the contract, and a card is only known by the id of its operations.
+        s = synthesis()
+        s["messageResponse"] = {"messages": [{"code": "contract.pfmDesynchronized"}]}
+        for item in s["items"]:
+            item["identification"]["contractPfmId"] = None
+            for raw_card in item["identity"]["augmentedCards"] or []:
+                raw_card["cardPfmId"] = None
+
+        self.assertEqual([a["kind"] for a in parse_synthesis(s)], ["CURRENT_ACCOUNT", "LIVRET_A"])
+
+        # An absent id is still a changed format, not a null one.
+        del s["items"][1]["identification"]["contractPfmId"]
+        with self.assertRaises(ParseError):
+            parse_synthesis(s)
+
     def test_current_account_with_malformed_non_null_pfm_id_still_raises(self):
         for bad in ("1001", True, 1.5, [], {}):
             with self.subTest(bad=bad):
