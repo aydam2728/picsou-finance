@@ -1,6 +1,6 @@
 # Feature: Banque Populaire sync
 
-> Last updated: 2026-12-28
+> Last updated: 2026-12-29
 > Status: sidecar, backend and frontend are in the codebase. Docker Compose (profile `banque-populaire`) and the Helm chart run the `banque-populaire-auth` sidecar. The user connects from the Sync page (Banque Populaire tab) or the add-account modal: they pick their regional bank, type their identifier, click their own digits on the bank's keypad, then approve in Sécur'Pass. Scheduled imports reuse the approved session while it remains valid. Full logins and syncs through Picsou ran against real Rives de Paris (2026-11-05) and Val de France (2026-11-08, 2026-11-28) accounts (see "Verification boundaries").
 
 ## Scheduled imports
@@ -130,5 +130,7 @@ Run live end to end on 2026-11-05 with a Rives de Paris account, through the dev
 Run live on 2026-11-08 with a Val de France account: imported a current account, a Livret A (`3/01`), a Livret Jeune (`3/01`), an LDDS (`3/28`), and revealed a Compte sur Livret (`3/02`) and a PEL (`3/04`), both carrying a `contractPfmId`, plus `4/05` (PER), `4/09` (term deposit) and `4/10` (cooperative shares) without a `contractPfmId`.
 
 Run live end to end on 2026-11-28 with a Val de France account: imported a Livret d'Epargne Populaire (`3/27`, "Livret Epargne Populaire", carrying a `contractPfmId`) as `LEP` with its balance and transactions.
+
+Run live on 2026-12-29: three logins in a row, each once the session had expired. The bank asked for an approval at the first two and not at the third ([a device the bank knows](caisse-epargne.md#a-device-the-bank-knows)).
 
 Not observed live: personal and home loans (`6/12`, `6/13`). Their OAuth clients are read from the bank's public web app configuration (2026-11-14) and not yet verified against a real account, hence the provisional containment above. Also not observed: a `3/01` contract labelled LEP, revolving-credit detail.

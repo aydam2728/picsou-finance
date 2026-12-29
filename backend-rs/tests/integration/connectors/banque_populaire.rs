@@ -10,7 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::caisse_epargne::{account, keypad, mount_keypad_and_complete, positions, tx};
 use super::support::{
-    admin, answer, app_with_sidecar, d, member, session_of, settle, store_session,
+    admin, answer, app_with_sidecar, d, fail, member, session_of, settle, store_session,
 };
 
 const URL: &str = "BANQUE_POPULAIRE_AUTH_URL";
@@ -215,4 +215,14 @@ async fn a_login_sends_the_device_its_own_member_left_and_no_other() {
             .await;
         assert_eq!(answer.status, 200, "{}", answer.text());
     }
+
+    // A page the sidecar does not know: the next login starts from a new device.
+    sidecar.reset().await;
+    let failure = json!({ "detail": "UPSTREAM_FORMAT_CHANGED" });
+    fail(&sidecar, "/initiate", 502, failure).await;
+    let request = client.post(&format!("{BASE}/auth/initiate")).json(&login);
+    assert_eq!(request.send().await.status, 422);
+    let stored = session_of(&app, BANK, member_id).await.expect("a session");
+    let plain = app.state.crypto.decrypt(&stored.session_state).unwrap();
+    assert_eq!(plain, r#"{"cookies":[]}"#);
 }

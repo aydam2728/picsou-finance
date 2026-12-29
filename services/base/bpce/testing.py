@@ -293,6 +293,7 @@ class FakeContext:
         self.route_handler = None
         self.ws_pattern = None
         self.ws_handler = None
+        self.pages: list[FakePage] = []
 
     async def route(self, pattern, handler):
         self.world.events.append("route")
@@ -316,6 +317,7 @@ class FakeContext:
     async def new_page(self):
         page = FakePage(self.world)
         self.world.pages.append(page)
+        self.pages.append(page)
         return page
 
     async def cookies(self, *_a):
@@ -327,6 +329,10 @@ class FakeContext:
         return {"cookies": await self.cookies(), "origins": self.world.origins}
 
     async def close(self):
+        if self.world.device_breaks("page"):
+            # A page can still send a request while its context closes.
+            for page in self.pages:
+                page._emit_authorize(self.world.decoy_authorize_url)
         self.world.closed.append(self.name)
 
     async def request_through_route(self, url: str) -> FakeRoute:

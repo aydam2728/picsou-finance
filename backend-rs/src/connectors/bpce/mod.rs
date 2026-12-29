@@ -105,6 +105,8 @@ struct PendingLogin {
     keypad_expires_at: Option<DateTime<Utc>>,
     approval_expires_at: Option<DateTime<Utc>>,
     seed: SessionSeed,
+    /// The device this login started from, see `with_known_device`.
+    device: Option<serde_json::Value>,
     generation: u64,
 }
 
@@ -226,15 +228,32 @@ pub struct KeypadView {
     pub columns: i32,
 }
 
-/// Starts a login. \`call\` makes the one sidecar call (no retry); \`seed\` is what the row this
-/// login opens will carry. A failure leaves any stored session as it was.
+/// Starts a login. `call` makes the one sidecar call (no retry); `seed` is what the row this
+/// login opens will carry and `device` the one the sidecar is given. A failure leaves any stored
+/// session as it was, except for a device it may come from.
 pub async fn initiate(
     state: &AppState,
     bank: &Bank,
     member_id: i64,
     seed: SessionSeed,
+    device: Option<serde_json::Value>,
     call: impl Future<Output = Result<InitiateResult, SyncError>>,
 ) -> AppResult<InitiateResponse> {
+    let started = start(state, bank, member_id, seed, device.clone(), call).await;
+    if let Err(e) = &started {
+        forget_refused_device(state, bank, member_id, device.as_ref(), e).await;
+    }
+    Ok(started?)
+}
+
+async fn start(
+    state: &AppState,
+    bank: &Bank,
+    member_id: i64,
+    seed: SessionSeed,
+    device: Option<serde_json::Value>,
+    call: impl Future<Output = Result<InitiateResult, SyncError>>,
+) -> Result<InitiateResponse, SyncError> {
     let logins = logins(state, bank);
     let generation = logins.generation(member_id);
     let result = call.await?;
@@ -242,11 +261,11 @@ pub async fn initiate(
         result.process_id.filter(|p| !p.trim().is_empty()),
         result.keypad,
     ) else {
-        return Err(unusable_challenge(bank).into());
+        return Err(unusable_challenge(bank));
     };
     let expires_in_seconds = result.expires_in_seconds.unwrap_or(0);
     if expires_in_seconds <= 0 {
-        return Err(unusable_challenge(bank).into());
+        return Err(unusable_challenge(bank));
     }
     let keypad = safe_keypad(bank, keypad)?;
     let now = state.clock.now();
@@ -255,6 +274,7 @@ pub async fn initiate(
         keypad_expires_at: Some(now + Duration::seconds(i64::from(expires_in_seconds))),
         approval_expires_at: None,
         seed,
+        device,
         generation,
     };
     {
@@ -387,7 +407,10 @@ pub async fn submit_keypad(
         )
         .into());
     }
-    adapter::submit_keypad(state, bank, process_id, positions).await?;
+    if let Err(e) = adapter::submit_keypad(state, bank, process_id, positions).await {
+        forget_refused_device(state, bank, member_id, pending.device.as_ref(), &e).await;
+        return Err(e.into());
+    }
     let approving = PendingLogin {
         keypad_expires_at: None,
         approval_expires_at: Some(
@@ -416,15 +439,19 @@ pub async fn complete(
     {
         return Err(attempt_expired(bank).into());
     }
-    let plain_state = adapter::complete(state, bank, process_id)
-        .await?
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
+    let approved = match adapter::complete(state, bank, process_id).await {
+        Ok(state) => state.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
             error(
                 SidecarErrorCode::UpstreamFormatChanged,
                 format!("{} did not return a session", bank.provider()),
             )
-        })?;
+        }),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = &approved {
+        forget_refused_device(state, bank, member_id, pending.device.as_ref(), e).await;
+    }
+    let plain_state = approved?;
     let _write = logins.write.lock().await;
     if logins.generation(member_id) != pending.generation {
         return Err(connection_removed(bank).into());
@@ -691,6 +718,58 @@ pub async fn with_known_device(
         body["device"] = device;
     }
     Ok(body)
+}
+
+/// Forgets the device a login started from when the bank then showed a page the sidecar does not
+/// know. The device may be the reason, and every later login would be sent it again: the next one
+/// starts from a new device. A refused identifier or password, an approval nobody gave and a
+/// bank that cannot be reached say nothing about it and keep it. A device another login stored
+/// meanwhile is kept too.
+async fn forget_refused_device(
+    state: &AppState,
+    bank: &Bank,
+    member_id: i64,
+    sent: Option<&serde_json::Value>,
+    error: &SyncError,
+) {
+    let unknown_page = [
+        SidecarErrorCode::UpstreamFormatChanged,
+        SidecarErrorCode::KeypadChanged,
+    ]
+    .iter()
+    .any(|code| error.code() == Some(code.as_str()));
+    let Some(sent) = sent.filter(|_| unknown_page) else {
+        return;
+    };
+    // The member is told why the login failed, not that this did.
+    if let Err(e) = remove_device(state, bank, member_id, sent).await {
+        tracing::warn!(
+            "The {} device could not be forgotten (member={member_id}): {e}",
+            bank.provider()
+        );
+    }
+}
+
+async fn remove_device(
+    state: &AppState,
+    bank: &Bank,
+    member_id: i64,
+    sent: &serde_json::Value,
+) -> AppResult<()> {
+    let mut tx = state.db.begin().await?;
+    if let Some(mut current) = session::find_for_update(&mut tx, bank.codes, member_id).await?
+        && let Ok(plain) = state.crypto.decrypt(&current.session_state)
+        && let Ok(serde_json::Value::Object(mut plain)) = serde_json::from_str(&plain)
+        && plain.get("device") == Some(sent)
+    {
+        plain.remove("device");
+        current.session_state = state
+            .crypto
+            .encrypt(&serde_json::Value::Object(plain).to_string())?;
+        session::save(&mut tx, &current, state.clock.now()).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// The identifier inside a stored ciphertext, or None when it is unreadable or blank.

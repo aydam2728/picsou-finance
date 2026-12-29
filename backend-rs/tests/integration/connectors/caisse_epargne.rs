@@ -447,6 +447,108 @@ async fn the_next_login_starts_from_the_device_the_last_one_left() {
     assert_eq!(sent().await, json!({ "customerId": "12345678" }));
 }
 
+/// Fails one step of a login that starts from a device, and says whether it is still kept.
+async fn keeps_its_device_after(route: &str, status: u16, code: &str) -> bool {
+    let sidecar = MockServer::start().await;
+    let (app, client, member_id) = app(&sidecar).await;
+    let state = json!({ "cookies": [], "device": { "cookies": [], "origins": [] } }).to_string();
+    store_session(&app, BANK, member_id, &state).await;
+    let failure = json!({ "detail": code });
+    if route == "/initiate" {
+        fail(&sidecar, route, status, failure).await;
+        assert_eq!(initiate(&client, "12345678").await.status, 422);
+    } else {
+        mount_initiate(&sidecar, keypad(10)).await;
+        assert_eq!(initiate(&client, "12345678").await.status, 200);
+        if route == "/complete" {
+            answer(
+                &sidecar,
+                "/keypad",
+                json!({ "processId": "p-1", "status": "SECURPASS_PENDING" }),
+            )
+            .await;
+        }
+        fail(&sidecar, route, status, failure).await;
+        let sent = post(&client, "/auth/keypad", positions()).await;
+        if route == "/complete" {
+            assert_eq!(sent.status, 200, "{}", sent.text());
+            let done = post(&client, "/auth/complete", json!({ "processId": "p-1" })).await;
+            assert_eq!(done.status, 422, "{}", done.text());
+        } else {
+            assert_eq!(sent.status, 422, "{}", sent.text());
+        }
+    }
+    let stored = session_of(&app, BANK, member_id).await.expect("a session");
+    assert!(stored.active, "the bank session is left as it was");
+    let plain = app.state.crypto.decrypt(&stored.session_state).unwrap();
+    let plain: Value = serde_json::from_str(&plain).unwrap();
+    assert_eq!(plain["cookies"], json!([]));
+
+    // What the next login is given.
+    sidecar.reset().await;
+    mount_initiate(&sidecar, keypad(10)).await;
+    assert_eq!(initiate(&client, "12345678").await.status, 200);
+    let requests = sidecar.received_requests().await.unwrap_or_default();
+    let next: Value = serde_json::from_slice(&requests.last().expect("a request").body).unwrap();
+    assert_eq!(plain.get("device").is_some(), next.get("device").is_some());
+    next.get("device").is_some()
+}
+
+/// Sent again at every attempt, a device the bank no longer takes would close the door for good.
+#[tokio::test]
+async fn a_device_that_may_have_led_to_an_unknown_page_is_not_sent_again() {
+    for (route, status, code) in [
+        ("/initiate", 502, "UPSTREAM_FORMAT_CHANGED"),
+        ("/initiate", 409, "KEYPAD_CHANGED"),
+        ("/keypad", 502, "UPSTREAM_FORMAT_CHANGED"),
+        ("/complete", 502, "UPSTREAM_FORMAT_CHANGED"),
+    ] {
+        assert!(
+            !keeps_its_device_after(route, status, code).await,
+            "{route} {code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_late_failure_keeps_the_device_another_login_stored_meanwhile() {
+    let sidecar = MockServer::start().await;
+    let (app, client, member_id) = app(&sidecar).await;
+    let state = |name: &str| json!({ "device": { "cookies": [{ "name": name }] } }).to_string();
+    store_session(&app, BANK, member_id, &state("first")).await;
+    mount_initiate(&sidecar, keypad(10)).await;
+    assert_eq!(initiate(&client, "12345678").await.status, 200);
+
+    picsou::db::query("UPDATE sidecar_session SET session_state = $1 WHERE member_id = $2")
+        .bind(app.state.crypto.encrypt(&state("second")).unwrap())
+        .bind(member_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let failure = json!({ "detail": "UPSTREAM_FORMAT_CHANGED" });
+    fail(&sidecar, "/keypad", 502, failure).await;
+    let sent = post(&client, "/auth/keypad", positions()).await;
+    assert_eq!(sent.status, 422, "{}", sent.text());
+    let stored = session_of(&app, BANK, member_id).await.expect("a session");
+    let plain = app.state.crypto.decrypt(&stored.session_state).unwrap();
+    assert_eq!(plain, state("second"));
+}
+
+#[tokio::test]
+async fn a_failure_the_device_has_no_part_in_keeps_it() {
+    for (route, status, code) in [
+        ("/initiate", 401, "INVALID_CREDENTIALS"),
+        ("/initiate", 502, "UPSTREAM_UNAVAILABLE"),
+        ("/keypad", 401, "INVALID_CREDENTIALS"),
+        ("/complete", 408, "APP_VALIDATION_TIMEOUT"),
+    ] {
+        assert!(
+            keeps_its_device_after(route, status, code).await,
+            "{route} {code}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_remembered_identifier_the_bank_rejects_is_forgotten_and_a_transient_failure_keeps_it() {
     let sidecar = MockServer::start().await;

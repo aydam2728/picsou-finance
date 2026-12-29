@@ -470,6 +470,7 @@ def _watch_authorize(session: _Session, page: Any) -> None:
             replay.is_allowed_url(site, url)
             and urllib.parse.urlsplit(url).path == AUTHORIZE_PATH
             and _on_client_space(site, page.url)
+            and page is session.page  # not one left with a kept device that did not work
         ):
             session.authorize_requests.append(url)
 
@@ -566,12 +567,12 @@ async def _open_with_device(session: _Session, kept: dict[str, Any], first_field
     except (PlaywrightError, LoginError, TimeoutError) as exc:
         log.warning("The kept device does not open the login page (%s): starting from a new one", type(exc).__name__)
     context, session.context, session.page = session.context, None, None
-    session.authorize_requests.clear()
     if context is not None:
         try:
             await asyncio.wait_for(context.close(), timeout=RESOURCE_CLOSE_TIMEOUT_SECONDS)
         except (PlaywrightError, TimeoutError) as exc:
             log.warning("Browser resource cleanup failed (%s)", type(exc).__name__)
+    session.authorize_requests.clear()
     return False
 
 

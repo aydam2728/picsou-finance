@@ -16,14 +16,16 @@ The bank session itself is short: it lives a few minutes once the member stops u
 
 1. **Keep what a browser keeps.** A finished login stores the bank's lasting cookies (more than a
    day left) and local storage in the session state, under `device`. The next login's browser
-   starts from it. The SSO cookies are never part of it.
+   starts from it. Session cookies, and those with a day left or less, are not kept.
 2. **The bank decides.** After the keypad, the client space and the approval page are both
    expected. Nothing answers, skips or hides an approval the bank asks for.
 3. **Stored with the session.** It is encrypted with it, outlives an expired session, and goes with
    a disconnect. No schema change.
 4. **Never a condition.** An unreadable device, one the browser refuses, or one that does not lead to
-   the login page within 25 seconds starts from an empty browser, before anything is typed. A
-   finished login whose storage cannot be read is stored without a device.
+   the login page within 25 seconds starts from an empty browser, before anything is typed. When
+   the login then ends on a page the sidecar does not know, the device is forgotten and the next
+   attempt starts from a new one. A finished login whose storage cannot be read is stored without a
+   device.
 5. **One device per member and bank**, like a browser: signing in with another identifier or
    regional bank starts from it too.
 6. **No keep-alive.** The sign-out of an inactive member is the bank's protection of an unattended
@@ -31,8 +33,10 @@ The bank session itself is short: it lives a few minutes once the member stops u
 
 ## Consequences
 
-- A reconnection can take the keypad alone, once the bank knows the device. How long it stays
-  known is the bank's choice.
+- A reconnection can take the keypad alone, once the bank knows the device. When it does, and for
+  how long, is the bank's choice. Seen live on 2026-12-29, in one series of logins per bank: no
+  approval at the second login for Caisse d'Épargne, at the third for Banque Populaire. This does
+  not tell how many another member will be asked for.
 - A scheduled import still needs a session signed in shortly before. The device alone does not
   sign in.
 - A copy of the database and its key holds a device the bank knows. The password is not in it.

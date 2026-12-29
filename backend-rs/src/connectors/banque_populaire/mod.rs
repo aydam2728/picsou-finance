@@ -142,6 +142,7 @@ async fn initiate_auth(
     };
     let body = json!({ "customerId": identifier, "region": region });
     let body = bpce::with_known_device(state, &BANK, member_id, body).await?;
+    let device = body.get("device").cloned();
     let call = async {
         let result = bpce::sidecar_initiate(state, &BANK, &body).await;
         if let (Err(e), Some(stored)) = (&result, &stored)
@@ -153,7 +154,7 @@ async fn initiate_auth(
         }
         result
     };
-    bpce::initiate(state, &BANK, member_id, seed, call).await
+    bpce::initiate(state, &BANK, member_id, seed, device, call).await
 }
 
 async fn keypad(

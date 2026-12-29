@@ -1,7 +1,7 @@
 # Feature: Caisse d'Epargne sync
 
-> Last updated: 2026-12-28
-> Status: sidecar, backend and frontend are in the codebase. `docker/docker-compose.yml` runs the `caisse-epargne-auth` sidecar; `backend-rs/src/sidecars.tsv` gives the backend its URL. The user connects from the Sync page (Caisse d'Epargne tab) or the add-account modal: the bank's virtual keypad replaces the sign-in form, the user clicks their own digits, then approves in Sécur'Pass. There is no keypad table: the sidecar never maps a key image to a digit. Scheduled imports reuse the approved session while it remains valid. Tested offline only: no test covers a full login against the real bank, and the card-transaction `accountIds` is still unverified live (see the sidecar README).
+> Last updated: 2026-12-29
+> Status: sidecar, backend and frontend are in the codebase. `docker/docker-compose.yml` runs the `caisse-epargne-auth` sidecar; `backend-rs/src/sidecars.tsv` gives the backend its URL. The user connects from the Sync page (Caisse d'Epargne tab) or the add-account modal: the bank's virtual keypad replaces the sign-in form, the user clicks their own digits, then approves in Sécur'Pass. There is no keypad table: the sidecar never maps a key image to a digit. Scheduled imports reuse the approved session while it remains valid. No test covers a full login against the real bank; one was done by hand on 2026-12-29, approval, accounts and a reconnection included, and the card-transaction `accountIds` is still unverified live (see the sidecar README).
 
 ## Scheduled imports
 
@@ -129,13 +129,16 @@ storage, under `device` in the encrypted session state (`services/base/bpce/devi
 does a member's own browser. The bank decides whether to ask for a Sécur'Pass approval; when it
 does not, `/complete` finds the client space open and answers at once. The device outlives an
 expired session and goes with a disconnect. A device that does not lead to the login page is dropped
-for that login, which starts again from an empty browser before anything is typed. Disconnecting the
-bank and connecting it again also starts from a new device. Banque Populaire shares it
+for that login, which starts again from an empty browser before anything is typed. When the login
+goes on and ends in `UPSTREAM_FORMAT_CHANGED` or `KEYPAD_CHANGED`, the device may be the reason: it
+is forgotten, and the next attempt starts from a new one. A refused identifier or password, an
+approval nobody gave and a sidecar or bank that cannot be reached keep it; a page that is too slow
+or under maintenance reads as an unknown one and can lose it, which costs approvals only. Banque Populaire shares it
 ([ADR](../decisions/2026-12-22-bpce-known-device.md)).
 
 **Rolling back.** An older sidecar refuses a login that sends a device, and drops the device when it
-renews a session, which the backend then refuses. Roll the app and the sidecars back together. If a
-login or an import still fails, disconnect the bank and connect it again.
+renews a session, which the backend then refuses. Roll the app and the sidecars back together. If an
+import still fails, sign in again.
 
 ### Remembered identifier
 
@@ -193,7 +196,7 @@ The login codes are in `SidecarBank.CAISSE_EPARGNE` and in the `last_sync_error`
 
 ## Not in this slice
 
-- A live end-to-end login: everything above is tested offline only (the sidecar README lists the selectors not yet observed live).
+- A live end-to-end login: the tests are offline only. One was done by hand on 2026-12-29 (the sidecar README lists the selectors not yet observed live).
 - Preview LINK / CREATE / SKIP at first sync.
 - Matching with Enable Banking accounts by IBAN (the IBAN is deliberately not stored, so the EB sync cannot adopt these accounts by accident).
 - Card account link to its parent current account (`Account.parentAccountId` is documented for Revolut pockets only, and the dashboard skips any account with a parent, which would drop the card liability).
